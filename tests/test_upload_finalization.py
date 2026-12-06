@@ -1,4 +1,5 @@
 """An incomplete finalization must leave acknowledged chunks available to retry."""
+import asyncio
 import json
 from pathlib import Path
 
@@ -35,7 +36,7 @@ def finalization(request, monkeypatch, tmp_path, db_interface):
     async def complete():
         if request.param == "audio":
             return await podcasts.complete_chunked_audio_upload(upload_id=upload_id, title="", description="", user=None)
-        return video_notes.complete_chunked_upload(upload_id=upload_id, user=None)
+        return await asyncio.to_thread(video_notes.complete_chunked_upload, upload_id, None)
 
     return complete, part, meta, output
 
@@ -74,3 +75,28 @@ async def test_missing_chunk_can_be_supplied_and_finalized_without_reuploading_t
     assert path.read_bytes() == b"originalsecond!!"
     assert not part.exists()
     assert list(output.iterdir()) == [path]
+
+
+@pytest.mark.asyncio
+async def test_copy_failure_preserves_parts_and_retry_returns_one_receipt(finalization, monkeypatch):
+    from api import upload_chunks
+    complete, part, meta, output = finalization
+    second = part.parent / "000001.part"
+    second.write_bytes(b"second!!")
+    copy = upload_chunks.shutil.copyfileobj
+    with monkeypatch.context() as scope:
+        def interrupted(source, target, length):
+            if Path(source.name) == second:
+                raise OSError("fixture disk error")
+            return copy(source, target, length)
+        scope.setattr(upload_chunks.shutil, "copyfileobj", interrupted)
+        with pytest.raises(HTTPException) as error:
+            await complete()
+        assert error.value.status_code == 500
+    assert part.read_bytes() == b"original"
+    assert second.read_bytes() == b"second!!"
+    assert not list(output.iterdir())
+    results = await asyncio.gather(complete(), complete())
+    assert results[0] == results[1]
+    assert len(list(output.iterdir())) == 1
+    assert not list(part.parent.glob("*.part"))

@@ -4,10 +4,14 @@ Uses yt-dlp Python library for Bilibili/YouTube and custom HTTP for Douyin/Kuais
 """
 
 import json
+import hashlib
+import html
 import os
 import re
 import shutil
 import subprocess
+import time
+from copy import copy, deepcopy
 from resource_scheduler import run_media_process
 from summary_errors import ProcessingCancelledError
 import uuid
@@ -24,6 +28,7 @@ import yt_dlp
 from config import DATA_DIR
 from publication_dates import publication_date
 from logger import get_logger
+from youtube_errors import MESSAGES as YOUTUBE_MESSAGES, QuietYoutubeLogger, failure_category
 
 logger = get_logger("video_downloader")
 
@@ -33,6 +38,13 @@ def account_youtube_dl(options):
     """Give each extraction/download its own 0600 cookie file and remove it."""
     options = dict(options)
     cookies = options.pop('_account_cookies', '')
+    validate_youtube_cookies = options.pop('_validate_youtube_cookies', False)
+    if cookies and validate_youtube_cookies:
+        from platform_cookie_import import normalize_cookie_import
+        try:
+            cookies, _ = normalize_cookie_import("youtube", cookies, require_login=False)
+        except ValueError:
+            raise youtube_download_error("invalid_cookie") from None
     with tempfile.TemporaryDirectory(prefix='platform-session-') as directory:
         if cookies:
             path = Path(directory) / 'cookies.txt'
@@ -116,8 +128,38 @@ class VideoDownloadError(Exception):
         self.error_code = error_code
 
 
-def _classify_ytdlp_error(e: Exception, platform: str) -> VideoDownloadError:
+YOUTUBE_ERROR_CODES = {
+    "invalid_cookie": "YOUTUBE_COOKIE_INVALID",
+    "cookie_expired": "YOUTUBE_COOKIE_EXPIRED",
+    "sign_in_or_bot_challenge": "LOGIN_REQUIRED",
+    "rate_limited": "RATE_LIMITED",
+    "forbidden": "YOUTUBE_FORBIDDEN",
+    "unavailable": "VIDEO_UNAVAILABLE",
+    "private": "VIDEO_PRIVATE",
+    "members_only": "YOUTUBE_MEMBERS_ONLY",
+    "age_restricted": "AGE_RESTRICTED",
+    "geo_restricted": "GEO_RESTRICTED",
+    "copyright": "COPYRIGHT_BLOCKED",
+    "runtime_missing": "YOUTUBE_RUNTIME_UNAVAILABLE",
+    "timeout": "YOUTUBE_TIMEOUT",
+    "network_error": "YOUTUBE_NETWORK_ERROR",
+    "no_media": "FORMAT_UNAVAILABLE",
+    "storage_unavailable": "YOUTUBE_ACCOUNT_STORAGE",
+    "ffmpeg": "FFMPEG_MISSING",
+    "unsupported_url": "UNSUPPORTED_URL",
+}
+
+
+def youtube_download_error(category: str) -> VideoDownloadError:
+    return VideoDownloadError(YOUTUBE_MESSAGES[category], YOUTUBE_ERROR_CODES.get(category, "DOWNLOAD_FAILED"))
+
+
+def _classify_ytdlp_error(e: Exception, platform: str, diagnostic_logger=None) -> VideoDownloadError:
     """Classify a yt-dlp exception into an actionable user-facing error."""
+    if platform == "youtube":
+        category = failure_category(str(e), session_failure=getattr(diagnostic_logger, "session_failure", None))
+        logger.info("YouTube media request failed: %s", category)
+        return youtube_download_error(category)
     msg = str(e).lower()
     raw = str(e)
     logger.error(f"[yt-dlp error] platform={platform}, error={raw[:500]}")
@@ -168,12 +210,6 @@ def _classify_ytdlp_error(e: Exception, platform: str) -> VideoDownloadError:
                 "Please go to Settings → Platform Accounts → BiliBili and re-login via QR code.",
                 "BILIBILI_LOGIN_REQUIRED",
             )
-        if platform == "youtube":
-            return VideoDownloadError(
-                "YouTube requires authentication (likely due to bot detection on cloud servers). "
-                "Go to Settings → Platform Accounts → YouTube and upload your cookies to fix this.",
-                "LOGIN_REQUIRED",
-            )
         return VideoDownloadError(
             f"This video requires login on {platform}. "
             f"Please go to Settings → Platform Accounts → {platform} and import cookies.",
@@ -199,24 +235,10 @@ def _classify_ytdlp_error(e: Exception, platform: str) -> VideoDownloadError:
         )
 
     if "no video formats" in msg or "requested format" in msg or "no matching format" in msg:
-        if platform == "youtube":
-            return VideoDownloadError(
-                "Could not find a downloadable format for this YouTube video. "
-                "This video may require login — try uploading YouTube cookies in Settings → Platform Accounts.",
-                "LOGIN_REQUIRED",
-            )
         return VideoDownloadError(
             f"No downloadable format found for this video on {platform}.",
             "FORMAT_UNAVAILABLE",
         )
-
-    if "sabr" in msg or "missing a url" in msg:
-        if platform == "youtube":
-            return VideoDownloadError(
-                "YouTube is blocking direct downloads for this video. "
-                "Try uploading YouTube cookies in Settings → Platform Accounts.",
-                "LOGIN_REQUIRED",
-            )
 
     return VideoDownloadError(
         f"Download failed: {e}",
@@ -663,13 +685,72 @@ def original_subtitle_language(info: dict, subtitles: dict, hint: str = '') -> O
         for key in (original + '-orig', original):
             if key in subtitles:
                 return key
-        for key in subtitles:
-            if key.lower().removeprefix('ai-').split('-')[0] == base:
-                return key
-    for key in subtitles:
-        if key.endswith('-orig'):
-            return key
-    return None
+        variants = [key for key in subtitles if key.lower().split('-')[0] == base]
+        return variants[0] if len(variants) == 1 else None
+    originals = [key for key in subtitles if key.endswith('-orig')]
+    return originals[0] if len(originals) == 1 else None
+
+
+def _original_youtube_caption(info: dict):
+    """Select one native track using evidence of the original audio language."""
+    manual = info.get("subtitles") or {}
+    automatic = info.get("automatic_captions") or {}
+    native = {}
+    for tracks in (automatic, manual):
+        for language, entries in tracks.items():
+            if not re.fullmatch(r"[A-Za-z0-9-]{1,32}", language) or language.startswith("ai-"):
+                continue
+            formats = [entry for entry in entries if entry.get("ext") in ("json3", "vtt", "srt")
+                       and entry.get("url") and "tlang" not in parse_qs(urlparse(entry["url"]).query)]
+            if formats:
+                native[language] = formats
+    original_audio_languages = {
+        entry["language"] for entry in info.get("formats") or ()
+        if entry.get("language") and entry.get("language_preference") == 10
+    }
+    original_language = next(iter(original_audio_languages)) if len(original_audio_languages) == 1 else ""
+    original = original_subtitle_language(info, native, original_language)
+    return (original, native[original]) if original else (None, [])
+
+
+VTT_TIMING = re.compile(
+    r"(?P<start>(?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})[ \t]+-->[ \t]+"
+    r"(?P<end>(?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})(?:[ \t]+[^\n]*)?"
+)
+
+
+def _parse_vtt(path: Path) -> Optional[list]:
+    def seconds(value: str) -> float:
+        return sum(float(unit) * 60 ** index for index, unit in enumerate(reversed(value.split(":"))))
+
+    content = path.read_text(encoding="utf-8-sig").strip()
+    if not content:
+        return None
+    blocks = re.split(r"\n[ \t]*\n", content)
+    if not re.fullmatch(r"WEBVTT(?:[ \t][^\n]*)?", blocks[0].splitlines()[0]):
+        return None
+    segments = []
+    previous_start = 0
+    for block in blocks[1:]:
+        lines = block.splitlines()
+        if not lines or re.match(r"^(?:NOTE|STYLE|REGION)(?:\s|$)", lines[0]):
+            continue
+        timing_index = 0 if "-->" in lines[0] else 1
+        match = VTT_TIMING.fullmatch(lines[timing_index]) if len(lines) > timing_index else None
+        if not match:
+            return None
+        start, end = seconds(match["start"]), seconds(match["end"])
+        if start < previous_start or end < start:
+            return None
+        previous_start = start
+        text = html.unescape(re.sub(r"<[^>\n]+>", "", "\n".join(lines[timing_index + 1:]))).strip()
+        if not text or start == end:
+            continue
+        if segments and text == segments[-1]["text"] and start < segments[-1]["end"]:
+            segments[-1]["end"] = max(end, segments[-1]["end"])
+        else:
+            segments.append({"start": start, "end": end, "text": text})
+    return segments or None
 
 
 class BaseDownloader(ABC):
@@ -702,6 +783,7 @@ class YtdlpDownloader(BaseDownloader):
         self.cookies = cookies
         self.use_saved_cookies = use_saved_cookies
         self._aria2_failed = False
+        self.media_owner = None
 
     def _get_base_opts(self) -> dict:
         """Build base yt-dlp options with cookie support from QR login or manual input."""
@@ -728,6 +810,7 @@ class YtdlpDownloader(BaseDownloader):
         node_path = shutil.which("node")
         deno_path = shutil.which("deno")
         if self.platform == "youtube":
+            opts.update(logger=QuietYoutubeLogger(), no_warnings=False, _validate_youtube_cookies=True)
             try:
                 import yt_dlp_ejs  # noqa: F401
                 has_ejs = True
@@ -753,9 +836,6 @@ class YtdlpDownloader(BaseDownloader):
 
         if cookie_str:
             opts['_account_cookies'] = cookie_str
-            lines = [l for l in cookie_str.strip().splitlines() if l.strip() and not l.startswith("#")]
-            cookie_names = [l.split("\t")[-2] if "\t" in l else "?" for l in lines[:20]]
-            logger.info(f"Using saved cookies for {self.platform}: {len(lines)} entries, keys={cookie_names}")
         elif self.platform == "youtube":
             logger.info("[yt-dlp] No YouTube cookies found, relying on JS challenge solver")
         return opts
@@ -770,25 +850,29 @@ class YtdlpDownloader(BaseDownloader):
             return best.get("url", "")
         return ""
 
+    def _extract_metadata_info(self, ydl, url: str):
+        return ydl.extract_info(url, download=False)
+
+    def _channel_avatar(self, channel_url: str) -> str:
+        if self.platform == "youtube" and channel_url:
+            cached_url, avatar = getattr(self, "_cached_avatar", ("", ""))
+            if cached_url != channel_url:
+                avatar = _fetch_youtube_channel_avatar(channel_url)
+                self._cached_avatar = channel_url, avatar
+            return avatar
+        return ""
+
     def get_metadata(self, url: str) -> Optional[VideoMetadata]:
+        opts = {}
         try:
             url = normalize_video_url(url, self.platform)
             opts = self._get_base_opts()
             opts["skip_download"] = True
-            if self.platform == "youtube":
-                opts["quiet"] = False
-                opts["no_warnings"] = False
-                logger.info(f"[yt-dlp] Extracting YouTube metadata for {url}")
             with account_youtube_dl(opts) as ydl:
-                info = ydl.extract_info(url, download=False)
+                info = self._extract_metadata_info(ydl, url)
             if not info:
                 return None
-            if self.platform == "youtube":
-                logger.info(f"[yt-dlp] YouTube metadata OK: title={info.get('title', '')[:60]}")
             ch_url = info.get("channel_url") or info.get("uploader_url") or ""
-            ch_avatar = ""
-            if self.platform == "youtube" and ch_url:
-                ch_avatar = _fetch_youtube_channel_avatar(ch_url)
 
             pub = publication_date(info)
 
@@ -803,11 +887,15 @@ class YtdlpDownloader(BaseDownloader):
                 tags=info.get("tags", []) or [],
                 channel=info.get("channel") or info.get("uploader") or "",
                 channel_url=ch_url,
-                channel_avatar=ch_avatar,
+                channel_avatar=self._channel_avatar(ch_url),
                 published_at=pub,
             )
         except Exception as e:
-            logger.error(f"Failed to get metadata for {self.platform}: {type(e).__name__}: {e}")
+            if self.platform == "youtube":
+                classified = e if isinstance(e, VideoDownloadError) else _classify_ytdlp_error(e, self.platform, opts.get("logger"))
+                self._metadata_failure = url, classified
+            else:
+                logger.error("Failed to get metadata for %s: %s", self.platform, e)
             return None
 
     def _make_progress_hook(self, progress_callback: ProgressCallback, label: str = "Downloading"):
@@ -855,6 +943,9 @@ class YtdlpDownloader(BaseDownloader):
             control.with_suffix("").unlink(missing_ok=True)
             control.unlink(missing_ok=True)
 
+    def _transfer_info(self, ydl, url: str, audio: bool):
+        return ydl.extract_info(url, download=True) if audio else ydl.download([url])
+
     def _download_media(self, url: str, opts: dict, directory: Path, task_id: str,
                         audio: bool, progress_callback: ProgressCallback):
         """Try at most two transports; never mix their partial byte ranges."""
@@ -881,7 +972,7 @@ class YtdlpDownloader(BaseDownloader):
                 })
             try:
                 with account_youtube_dl(attempt_opts) as ydl:
-                    info = ydl.extract_info(url, download=True) if audio else ydl.download([url])
+                    info = self._transfer_info(ydl, url, audio)
                 if transport == 'aria2c':
                     # Publish only completed media; control/part files stay isolated.
                     for path in attempt_dir.glob(f'{task_id}.*'):
@@ -905,6 +996,8 @@ class YtdlpDownloader(BaseDownloader):
                 retryable = aria_failure if transport == 'aria2c' else native_failure
                 if index + 1 == len(transports) or restricted or not retryable:
                     if first_error is not None and aria_failure:
+                        if self.platform == "youtube":
+                            raise _classify_ytdlp_error(first_error, self.platform, opts.get("logger")) from None
                         raise VideoDownloadError(f'Native download failed: {first_error}. '
                             'The aria2c fallback also failed. Retry later or check the original source.') from error
                     raise
@@ -919,15 +1012,42 @@ class YtdlpDownloader(BaseDownloader):
                 if transport == 'aria2c':
                     shutil.rmtree(attempt_dir, ignore_errors=True)
 
+    def _download_task_media(self, url, task_id, quality, opts, directory, extensions, *, audio, progress_callback):
+        # The identity includes the admitted task, the canonical source and the requested media profile.
+        identity = json.dumps([self.media_owner, self.platform, url, quality, bool(audio)])
+        fingerprint = hashlib.sha256(identity.encode()).hexdigest()[:24]
+        name = f"{task_id}.{fingerprint}"
+        for extension in extensions:
+            path = directory / f"{name}{extension}"
+            if path.is_file() and path.stat().st_size > 0:
+                if progress_callback:
+                    progress_callback(1.0, "Using completed media for this source…")
+                return path
+
+        # A legacy filename or another attempt's partial data cannot satisfy this download.
+        self._discard_aria2_partials(directory, task_id)
+        with tempfile.TemporaryDirectory(prefix=f".{task_id}.media-", dir=directory) as staging:
+            stage = Path(staging)
+            opts["outtmpl"] = str(stage / f"{task_id}.%(ext)s")
+            info = self._download_media(url, opts, stage, task_id, audio, progress_callback)
+            if audio and info:
+                self._last_info = info
+            for extension in extensions:
+                downloaded = stage / f"{task_id}{extension}"
+                if downloaded.is_file() and downloaded.stat().st_size > 0:
+                    if progress_callback:
+                        progress_callback(1.0, "Media download complete")
+                    finished = directory / f"{name}{extension}"
+                    downloaded.replace(finished)
+                    return finished
+        return None
+
     def download_audio(self, url: str, task_id: str, quality: str = "medium",
                        progress_callback: ProgressCallback = None) -> Optional[Path]:
         url = normalize_video_url(url, self.platform)
-        output_path = VIDEO_AUDIO_DIR / f"{task_id}.mp3"
-        if output_path.exists():
-            return output_path
-
-        self._discard_aria2_partials(VIDEO_AUDIO_DIR, task_id)
         bitrate = QUALITY_MAP.get(quality, "64")
+        self._last_info = None
+        opts = {}
         try:
             opts = self._get_base_opts()
             # Prefer smaller audio: worst acceptable quality first, fall back to best
@@ -939,7 +1059,6 @@ class YtdlpDownloader(BaseDownloader):
                 audio_fmt = "bestaudio[ext=m4a]/bestaudio/best"
             opts.update({
                 "format": audio_fmt,
-                "outtmpl": str(VIDEO_AUDIO_DIR / f"{task_id}.%(ext)s"),
                 "postprocessors": [{
                     "key": "FFmpegExtractAudio",
                     "preferredcodec": "mp3",
@@ -947,21 +1066,13 @@ class YtdlpDownloader(BaseDownloader):
                 }],
                 "progress_hooks": self._make_progress_hook(progress_callback, "Downloading audio"),
             })
-            info = self._download_media(url, opts, VIDEO_AUDIO_DIR, task_id, True, progress_callback)
-            if info:
-                self._last_info = info
-
-            if output_path.exists():
-                return output_path
-            for f in VIDEO_AUDIO_DIR.glob(f"{task_id}.*"):
-                if f.suffix in (".mp3", ".m4a", ".wav", ".ogg"):
-                    return f
-            return None
+            return self._download_task_media(url, task_id, quality, opts, VIDEO_AUDIO_DIR,
+                                             (".mp3", ".m4a", ".wav", ".ogg"),
+                                             audio=True, progress_callback=progress_callback)
         except (VideoDownloadError, ProcessingCancelledError):
             raise
         except Exception as e:
-            logger.error(f"Audio download failed: {e}")
-            raise _classify_ytdlp_error(e, self.platform)
+            raise _classify_ytdlp_error(e, self.platform, opts.get("logger")) from None
 
     def get_last_download_info(self) -> Optional[VideoMetadata]:
         """Get metadata from the last download (useful when get_metadata fails)."""
@@ -969,9 +1080,6 @@ class YtdlpDownloader(BaseDownloader):
         if not info:
             return None
         ch_url = info.get("channel_url") or info.get("uploader_url") or ""
-        ch_avatar = ""
-        if self.platform == "youtube" and ch_url:
-            ch_avatar = _fetch_youtube_channel_avatar(ch_url)
         pub = publication_date(info)
         return VideoMetadata(
             title=info.get("title", ""),
@@ -983,18 +1091,14 @@ class YtdlpDownloader(BaseDownloader):
             tags=info.get("tags", []) or [],
             channel=info.get("channel") or info.get("uploader") or "",
             channel_url=ch_url,
-            channel_avatar=ch_avatar,
+            channel_avatar=self._channel_avatar(ch_url),
             published_at=pub,
         )
 
     def download_video(self, url: str, task_id: str, video_quality: str = "720",
                        progress_callback: ProgressCallback = None) -> Optional[Path]:
         url = normalize_video_url(url, self.platform)
-        output_path = VIDEO_DIR / f"{task_id}.mp4"
-        if output_path.exists():
-            return output_path
-
-        self._discard_aria2_partials(VIDEO_DIR, task_id)
+        opts = {}
         try:
             opts = self._get_base_opts()
             if video_quality == "best":
@@ -1004,66 +1108,51 @@ class YtdlpDownloader(BaseDownloader):
                 vfmt = f"bv*[height<={h}][ext=mp4]+ba[ext=m4a]/bv*[height<={h}]+ba/best[height<={h}]/best[ext=mp4]/best"
             opts.update({
                 "format": vfmt,
-                "outtmpl": str(VIDEO_DIR / f"{task_id}.%(ext)s"),
                 "merge_output_format": "mp4",
                 "progress_hooks": self._make_progress_hook(progress_callback, "Downloading video"),
             })
-            self._download_media(url, opts, VIDEO_DIR, task_id, False, progress_callback)
-
-            if output_path.exists():
-                return output_path
-            for f in VIDEO_DIR.glob(f"{task_id}.*"):
-                if f.suffix in (".mp4", ".mkv", ".webm"):
-                    return f
-            return None
+            return self._download_task_media(url, task_id, video_quality, opts, VIDEO_DIR,
+                                             (".mp4", ".mkv", ".webm"),
+                                             audio=False, progress_callback=progress_callback)
         except (VideoDownloadError, ProcessingCancelledError):
             raise
         except Exception as e:
-            logger.error(f"Video download failed: {e}")
-            raise _classify_ytdlp_error(e, self.platform)
+            raise _classify_ytdlp_error(e, self.platform, opts.get("logger")) from None
 
     def get_subtitles(self, url: str, task_id: str) -> Optional[list]:
         """Try to extract subtitles from the video platform."""
         try:
             url = normalize_video_url(url, self.platform)
-            sub_dir = DATA_DIR / "subtitles"
-            sub_dir.mkdir(exist_ok=True)
-
             opts = self._get_base_opts()
             opts.update({
                 "writesubtitles": True,
                 "writeautomaticsub": True,
                 "subtitleslangs": list(dict.fromkeys([getattr(self, "_source_language", "") or "en-orig", "en-orig", "zh-orig", "zh-Hans", "zh", "zh-CN", "ai-zh", "en"])),
-                "subtitlesformat": "json3/srt/best",
+                "subtitlesformat": "json3/srt/vtt/best",
                 "skip_download": True,
-                "outtmpl": str(sub_dir / f"{task_id}.%(ext)s"),
             })
-            with account_youtube_dl(opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-
-            subtitles = info.get("requested_subtitles") or {}
-            if not subtitles:
-                return None
-
-            detected_lang = original_subtitle_language(info, subtitles, getattr(self, '_source_language', ''))
-            sub_info = subtitles.get(detected_lang)
-
-            if not sub_info:
-                return None
-
-            ext = sub_info.get("ext", "json3")
-            subtitle_file = sub_dir / f"{task_id}.{detected_lang}.{ext}"
-
-            if not subtitle_file.exists():
-                return None
-
-            if ext == "json3":
-                return self._parse_json3(subtitle_file)
-            else:
-                return self._parse_srt(subtitle_file)
+            with tempfile.TemporaryDirectory(prefix="platform-caption-") as directory:
+                opts["outtmpl"] = str(Path(directory) / "source.%(ext)s")
+                with account_youtube_dl(opts) as ydl:
+                    info = ydl.extract_info(url, download=True)
+                subtitles = (info or {}).get("requested_subtitles") or {}
+                language = original_subtitle_language(info or {}, subtitles, getattr(self, '_source_language', ''))
+                if not language or not re.fullmatch(r"[A-Za-z0-9-]{1,32}", language):
+                    return None
+                extension = subtitles[language].get("ext")
+                return self._read_caption(Path(directory), language, extension)
         except Exception as e:
             logger.warning(f"Subtitle extraction failed: {e}")
             return None
+
+    def _read_caption(self, directory: Path, language: str, extension: str | None) -> Optional[list]:
+        parsers = {"json3": self._parse_json3, "srt": self._parse_srt, "vtt": _parse_vtt}
+        if extension not in parsers:
+            return None
+        path = directory / f"source.{language}.{extension}"
+        if not path.is_file() or path.stat().st_size > 32 * 1024 * 1024:
+            return None
+        return parsers[extension](path)
 
     def _parse_json3(self, path: Path) -> Optional[list]:
         with open(path, "r", encoding="utf-8") as f:
@@ -1278,6 +1367,94 @@ class BilibiliDownloader(YtdlpDownloader):
 class YoutubeDownloader(YtdlpDownloader):
     def __init__(self, cookies: str = ""):
         super().__init__("youtube", cookies)
+        self._snapshot = None
+        self._metadata_failure = None
+
+    def fork_for_video(self):
+        # Each branch has a separate yt-dlp instance and output directory.
+        # The retained extraction is treated as read-only and copied on use.
+        return copy(self)
+
+    def _source_info(self, ydl, url: str):
+        snapshot = self._snapshot
+        if snapshot and snapshot[0] == url and time.time() < snapshot[1]:
+            _, _, info, cookies = snapshot
+            for cookie in cookies:
+                ydl.cookiejar.set_cookie(copy(cookie))
+            return deepcopy(info)
+
+        info = ydl.extract_info(url, process=False, download=False)
+        if (info and info.get("_type", "video") == "video" and info.get("id")
+                and info.get("live_status") not in ("is_live", "is_upcoming", "post_live")):
+            expiry = time.time() + 240
+            for option in info.get("formats") or ():
+                expires = parse_qs(urlparse(option.get("url") or "").query).get("expire", [""])[0]
+                if expires.isascii() and expires.isdecimal() and len(expires) <= 12:
+                    expiry = min(expiry, int(expires) - 60)
+            try:
+                snapshot_info = deepcopy(info)
+            except (TypeError, ValueError):
+                return info
+            self._snapshot = (url, expiry, snapshot_info, tuple(copy(cookie) for cookie in ydl.cookiejar))
+        return info
+
+    def _extract_metadata_info(self, ydl, url: str):
+        self._metadata_failure = None
+        info = self._source_info(ydl, url)
+        return ydl.process_ie_result(info, download=False) if info else None
+
+    def _transfer_info(self, ydl, url: str, audio: bool):
+        info = self._source_info(ydl, url)
+        return ydl.process_ie_result(info, download=True) if info else None
+
+    def get_subtitles(self, url: str, task_id: str) -> Optional[list]:
+        url = normalize_video_url(url, self.platform)
+        failure = self._metadata_failure
+        if failure and failure[0] == url and failure[1].error_code not in {
+            "YOUTUBE_TIMEOUT", "YOUTUBE_NETWORK_ERROR", "DOWNLOAD_FAILED", "FORMAT_UNAVAILABLE",
+        }:
+            # Don't repeat extraction or start optional media for a terminal source restriction.
+            raise failure[1]
+        try:
+            opts = self._get_base_opts()
+            opts.update(socket_timeout=min(opts["socket_timeout"], 15), retries=1, extractor_retries=1)
+            with tempfile.TemporaryDirectory(prefix="youtube-caption-") as directory:
+                opts.update(
+                    writesubtitles=True, writeautomaticsub=False,
+                    subtitlesformat="json3/vtt/srt", skip_download=True, ignore_no_formats_error=True,
+                    outtmpl=str(Path(directory) / "source.%(ext)s"),
+                )
+                with account_youtube_dl(opts) as ydl:
+                    info = self._source_info(ydl, url)
+                    if not info or info.get("_type", "video") != "video":
+                        return None
+                    language, formats = _original_youtube_caption(info)
+                    if not formats:
+                        return None
+                    # yt-dlp still handles impersonation, headers and authenticated requests.
+                    info["subtitles"] = {language: formats}
+                    info["automatic_captions"] = {}
+                    ydl.params["subtitleslangs"] = [re.escape(language)]
+                    delivered = ydl.process_ie_result(info, download=True)
+                track = (delivered.get("requested_subtitles") or {}).get(language) if delivered else None
+                extension = track.get("ext") if track else None
+                segments = self._read_caption(Path(directory), language, extension)
+                if segments and self._caption_covers_source(segments, info.get("duration")):
+                    return segments
+        except (VideoDownloadError, ProcessingCancelledError):
+            raise
+        except Exception as error:
+            logger.info("YouTube caption unavailable: %s", type(error).__name__)
+        return None
+
+    @staticmethod
+    def _caption_covers_source(segments: list, duration: Optional[float]) -> bool:
+        """Fall back to speech recognition when the caption stops far before the media ends."""
+        end = max(segment["end"] for segment in segments)
+        if not duration:
+            return end > 0
+        tail_limit = min(120, max(5, duration * 0.12))
+        return end > 0 and segments[0]["start"] <= tail_limit and duration - tail_limit <= end <= duration + 5
 
 
 class DouyinDownloader(BaseDownloader):

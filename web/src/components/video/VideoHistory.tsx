@@ -168,8 +168,17 @@ export default function VideoHistory({ onSelect }: Props) {
                       {task.status === 'failed' && task.error
                         ? ({
                             BILIBILI_LOGIN_REQUIRED: 'Login required',
-                            LOGIN_REQUIRED: 'Login required',
+                            LOGIN_REQUIRED: task.platform === 'youtube' ? 'Sign-in or bot check' : 'Login required',
                             COOKIES_REQUIRED: 'Cookies needed',
+                            YOUTUBE_COOKIE_INVALID: 'Invalid cookies',
+                            YOUTUBE_COOKIE_EXPIRED: 'Session expired',
+                            YOUTUBE_ACCOUNT_STORAGE: 'Account storage unavailable',
+                            YOUTUBE_FORBIDDEN: 'YouTube refused access',
+                            YOUTUBE_MEMBERS_ONLY: 'Members only',
+                            YOUTUBE_RUNTIME_UNAVAILABLE: 'YouTube solver unavailable',
+                            YOUTUBE_TIMEOUT: 'Source timed out',
+                            YOUTUBE_NETWORK_ERROR: 'Source connection failed',
+                            FORMAT_UNAVAILABLE: 'Download format unavailable',
                             AGE_RESTRICTED: 'Age restricted',
                             VIDEO_PRIVATE: 'Private video',
                             VIDEO_UNAVAILABLE: 'Unavailable',

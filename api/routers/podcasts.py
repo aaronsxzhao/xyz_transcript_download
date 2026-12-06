@@ -16,7 +16,10 @@ from api.schemas import (
 )
 from api.auth import get_current_user, User
 from api.db import get_db
-from api.upload_chunks import save_upload_chunk, validated_upload_parts
+from api.upload_chunks import (
+    assemble_upload_parts, expected_chunk_size, publish_upload_part, remove_upload_parts,
+    save_upload_chunk, upload_session_lock, validated_upload_parts, write_upload_metadata,
+)
 from api.local_media import (
     LOCAL_AUDIO_DIR,
     LOCAL_AUDIO_EXTENSIONS,
@@ -91,25 +94,20 @@ def _audio_upload_chunk_path(upload_id: str, index: int) -> Path:
     return _audio_upload_session_dir(upload_id) / f"{index:06d}.part"
 
 
-def _cleanup_audio_upload_session(upload_id: str) -> None:
-    shutil.rmtree(_audio_upload_session_dir(upload_id), ignore_errors=True)
-
-
-def _get_audio_upload_meta(upload_id: str) -> dict:
-    meta_path = _audio_upload_meta_path(upload_id)
-    if not meta_path.exists():
-        raise FileNotFoundError(upload_id)
-    return json.loads(meta_path.read_text(encoding="utf-8"))
-
-
-def _write_audio_upload_meta(upload_id: str, meta: dict) -> dict:
-    _audio_upload_meta_path(upload_id).write_text(json.dumps(meta), encoding="utf-8")
+def _get_audio_upload_meta(upload_id: str, user: Optional[User]) -> dict:
+    try:
+        meta = json.loads(_audio_upload_meta_path(upload_id).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Upload session not found") from None
+    except (OSError, ValueError):
+        raise HTTPException(status_code=500, detail="Upload session is unavailable") from None
+    if meta.get("user_id") != (user.id if user else None):
+        raise HTTPException(status_code=403, detail="Upload session does not belong to this user")
     return meta
 
 
-def _update_audio_upload_meta(upload_id: str, updater) -> dict:
-    meta = _get_audio_upload_meta(upload_id)
-    return _write_audio_upload_meta(upload_id, updater(meta))
+def _write_audio_upload_meta(upload_id: str, meta: dict) -> dict:
+    return write_upload_metadata(_audio_upload_meta_path(upload_id), meta)
 
 
 def _maybe_cleanup_stale_audio_uploads(max_age_seconds: int = 12 * 60 * 60) -> None:
@@ -119,10 +117,11 @@ def _maybe_cleanup_stale_audio_uploads(max_age_seconds: int = 12 * 60 * 60) -> N
             continue
         try:
             meta_path = session_dir / "meta.json"
-            last_updated = meta_path.stat().st_mtime if meta_path.exists() else session_dir.stat().st_mtime
-            if now - last_updated > max_age_seconds:
-                shutil.rmtree(session_dir, ignore_errors=True)
-        except Exception:
+            with upload_session_lock(session_dir, blocking=False):
+                last_updated = meta_path.stat().st_mtime if meta_path.exists() else session_dir.stat().st_mtime
+                if now - last_updated > max_age_seconds:
+                    shutil.rmtree(session_dir, ignore_errors=True)
+        except OSError:
             continue
 
 
@@ -367,20 +366,22 @@ async def init_chunked_audio_upload(
     if ext not in LOCAL_AUDIO_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"Unsupported audio format: {ext or 'unknown'}")
 
+    if size <= 0:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
     upload_id = str(uuid.uuid4())[:16]
     session_dir = _audio_upload_session_dir(upload_id)
-    session_dir.mkdir(parents=True, exist_ok=True)
+    session_dir.mkdir(parents=True)
 
     chunk_size = 5 * 1024 * 1024
-    total_size = max(0, int(size or 0))
-    total_chunks = max(1, (total_size + chunk_size - 1) // chunk_size)
+    total_chunks = (size + chunk_size - 1) // chunk_size
     _write_audio_upload_meta(upload_id, {
         "filename": Path(filename).name,
-        "size": total_size,
+        "size": size,
         "ext": ext,
         "user_id": user.id if user else None,
         "received_chunks": [],
         "received_bytes": 0,
+        "chunk_size": chunk_size,
         "total_chunks": total_chunks,
         "created_at": time.time(),
     })
@@ -399,32 +400,83 @@ async def upload_local_audio_chunk(
     user: Optional[User] = Depends(get_current_user),
 ):
     """Upload one chunk of a local audio file."""
-    try:
-        meta = _get_audio_upload_meta(upload_id)
-    except FileNotFoundError:
-        raise HTTPException(status_code=404, detail="Upload session not found")
-
-    if meta.get("user_id") != (user.id if user else None):
-        raise HTTPException(status_code=403, detail="Upload session does not belong to this user")
-    if index < 0:
-        raise HTTPException(status_code=400, detail="Chunk index must be >= 0")
-
-    total_chunks = int(meta.get("total_chunks") or 0)
-    if total_chunks and index >= total_chunks:
-        raise HTTPException(status_code=400, detail=f"Chunk index {index} is out of range")
-
+    meta = _get_audio_upload_meta(upload_id, user)
+    expected = expected_chunk_size(meta, index)
     part_path = _audio_upload_chunk_path(upload_id, index)
-    chunk_size, previous_size = await save_upload_chunk(chunk, part_path)
 
-    _update_audio_upload_meta(upload_id, lambda current: {
-        **current,
-        "received_bytes": max(0, int(current.get("received_bytes") or 0) - previous_size + chunk_size),
-        "received_chunks": sorted({
-            *[int(i) for i in current.get("received_chunks", [])],
-            index,
-        }),
-    })
+    def publish(temporary_path, size):
+        with upload_session_lock(part_path.parent):
+            current = _get_audio_upload_meta(upload_id, user)
+            if not current.get("episode_id"):
+                current = publish_upload_part(temporary_path, part_path, index, size, current)
+                _write_audio_upload_meta(upload_id, current)
+            return size
+
+    try:
+        chunk_size = await save_upload_chunk(chunk, part_path, expected, publish)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Upload session not found") from None
     return {"upload_id": upload_id, "index": index, "size": chunk_size}
+
+
+@router.get("/upload-audio/status")
+def get_chunked_audio_upload_status(
+    upload_id: str = Query(...),
+    user: Optional[User] = Depends(get_current_user),
+):
+    meta = _get_audio_upload_meta(upload_id, user)
+    return {"received_chunks": meta["received_chunks"], "complete": bool(meta.get("episode_id"))}
+
+
+def _complete_audio_upload(upload_id: str, title: str, description: str, user: Optional[User]):
+    session_dir = _audio_upload_session_dir(upload_id)
+    user_id = user.id if user else None
+    try:
+        with upload_session_lock(session_dir):
+            meta = _get_audio_upload_meta(upload_id, user)
+            original_name = meta.get("filename", "")
+            ext = Path(original_name).suffix.lower() or meta.get("ext", "")
+            if ext not in LOCAL_AUDIO_EXTENSIONS:
+                raise HTTPException(status_code=400, detail="Unsupported audio format")
+
+            # The same upload can be completed again after a lost response or a restart.
+            eid = "local_" + uuid.uuid5(uuid.NAMESPACE_URL, "local-audio-upload:" + upload_id).hex[:16]
+            save_path = get_local_audio_dir(user_id) / f"{eid}{ext}"
+            db = get_db(user_id)
+            episode = db.get_episode(eid)
+            if meta.get("episode_id") and not episode:
+                raise HTTPException(status_code=410, detail="The uploaded episode was removed.")
+            if not episode:
+                expected = int(meta.get("size") or 0)
+                parts = validated_upload_parts(session_dir, int(meta.get("total_chunks") or 0), expected)
+                if not (expected > 0 and save_path.is_file() and save_path.stat().st_size == expected):
+                    assemble_upload_parts(parts, save_path, expected, 1024 * 1024)
+                podcast = _ensure_local_podcast(db)
+                db.add_episode(
+                    eid=eid,
+                    pid=podcast.pid,
+                    podcast_id=podcast.id,
+                    title=title.strip() or Path(original_name).stem,
+                    description=description.strip(),
+                    duration=_get_media_duration_seconds(save_path),
+                    pub_date=datetime.now(timezone.utc).isoformat(),
+                    audio_url=str(save_path),
+                )
+                episode = db.get_episode(eid)
+            if not episode or episode.audio_url != str(save_path):
+                raise HTTPException(status_code=500, detail="Could not confirm the uploaded episode. Retry to use the saved chunks.")
+
+            _write_audio_upload_meta(upload_id, {**meta, "episode_id": eid})
+            remove_upload_parts(list(session_dir.glob("*.part")))
+            podcast = _ensure_local_podcast(db)
+            return LocalAudioUploadResponse(
+                podcast=_podcast_response_from_record(db, podcast),
+                episode=_episode_response_from_record(db, episode),
+            )
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Upload session not found") from None
+    except OSError:
+        raise HTTPException(status_code=500, detail="Could not finalize uploaded audio. Retry to use the saved chunks.") from None
 
 
 @router.post("/upload-audio/complete", response_model=LocalAudioUploadResponse)
@@ -434,83 +486,8 @@ async def complete_chunked_audio_upload(
     description: str = Form(""),
     user: Optional[User] = Depends(get_current_user),
 ):
-    """Assemble a chunked local audio upload and create the episode."""
-    try:
-        meta = _get_audio_upload_meta(upload_id)
-    except FileNotFoundError:
-        raise HTTPException(status_code=404, detail="Upload session not found")
-
-    user_id = user.id if user else None
-    if meta.get("user_id") != user_id:
-        raise HTTPException(status_code=403, detail="Upload session does not belong to this user")
-
-    session_dir = _audio_upload_session_dir(upload_id)
-    part_paths = validated_upload_parts(
-        session_dir, int(meta.get("total_chunks") or 0), int(meta.get("size") or 0),
-    )
-
-    original_name = meta.get("filename", "")
-    ext = Path(original_name).suffix.lower() or meta.get("ext", "")
-    if ext not in LOCAL_AUDIO_EXTENSIONS:
-        raise HTTPException(status_code=400, detail=f"Unsupported audio format: {ext or 'unknown'}")
-
-    db = get_db(user_id)
-    podcast = await run_sync(_ensure_local_podcast, db)
-    eid = make_local_episode_id()
-    save_dir = get_local_audio_dir(user_id)
-    save_path = save_dir / f"{eid}{ext}"
-
-    bytes_written = 0
-    try:
-        with open(save_path, "wb") as out:
-            for part_path in part_paths:
-                with open(part_path, "rb") as src:
-                    shutil.copyfileobj(src, out, length=1024 * 1024)
-                bytes_written += part_path.stat().st_size
-    except Exception:
-        save_path.unlink(missing_ok=True)
-        raise HTTPException(status_code=500, detail="Failed to assemble uploaded audio")
-    finally:
-        _cleanup_audio_upload_session(upload_id)
-
-    expected_size = int(meta.get("size") or 0)
-    if bytes_written <= 0:
-        save_path.unlink(missing_ok=True)
-        raise HTTPException(status_code=400, detail="Uploaded file is empty")
-    if expected_size > 0 and bytes_written != expected_size:
-        save_path.unlink(missing_ok=True)
-        raise HTTPException(
-            status_code=400,
-            detail=f"Upload incomplete: expected {expected_size} bytes, received {bytes_written} bytes",
-        )
-
-    duration = await run_sync(_get_media_duration_seconds, save_path)
-    episode_title = title.strip() or Path(original_name).stem
-    episode_description = description.strip()
-    pub_date = datetime.now(timezone.utc).isoformat()
-
-    def save_episode():
-        return db.add_episode(
-            eid=eid,
-            pid=podcast.pid,
-            podcast_id=podcast.id,
-            title=episode_title,
-            description=episode_description,
-            duration=duration,
-            pub_date=pub_date,
-            audio_url=str(save_path),
-        )
-
-    await run_sync(save_episode)
-    episode = await run_sync(db.get_episode, eid)
-    if not episode:
-        raise HTTPException(status_code=500, detail="Failed to load uploaded episode")
-
-    podcast_response, episode_response = await asyncio.gather(
-        run_sync(_podcast_response_from_record, db, podcast),
-        run_sync(_episode_response_from_record, db, episode),
-    )
-    return LocalAudioUploadResponse(podcast=podcast_response, episode=episode_response)
+    """Assemble a chunked audio upload and save one episode."""
+    return await run_sync(_complete_audio_upload, upload_id, title, description, user)
 
 
 async def _add_apple_podcast(url: str, db) -> PodcastResponse:

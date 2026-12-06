@@ -85,7 +85,7 @@ sys.exit(22)
         downloader = module.YtdlpDownloader(platform, use_saved_cookies=False)
         path = downloader.download_video(f'http://127.0.0.1:{server.server_port}/source.mp4', 'native',
                                          progress_callback=lambda pct, message: progress.append((pct, message)))
-        assert path == tmp_path / 'native.mp4'
+        assert path.parent == tmp_path and path.name.startswith('native.') and path.suffix == '.mp4'
         assert path.read_bytes() == content
         assert not (tmp_path / 'native.mp4.part.aria2').exists()
         assert requests and all(path == '/source.mp4' for path in requests)
@@ -170,7 +170,9 @@ def test_native_transfer_failure_can_use_aria2_without_reusing_native_partial(mo
     assert method('https://source.example/video', 'retry').read_bytes() == b'complete'
     assert calls[0]['external_downloader'] == {'default': 'native'}
     assert calls[1]['external_downloader'] == {'http': 'aria2c', 'default': 'native'}
-    assert Path(calls[1]['outtmpl']).parent == tmp_path / '.retry.aria2'
+    temporary = Path(calls[1]['outtmpl']).parent
+    assert temporary.name == '.retry.aria2' and temporary.parent.name.startswith('.retry.media-')
+    assert not temporary.parent.exists()
     assert (tmp_path / 'retry.mp4.part').read_bytes() == b'native contiguous prefix'
     assert not (tmp_path / '.retry.aria2').exists()
 
@@ -221,7 +223,7 @@ def test_fallback_reports_real_source_access_error_instead_of_aria_exit(monkeypa
     calls, _ = fake_downloads(monkeypatch, tmp_path, errors)
     with pytest.raises(module.VideoDownloadError) as caught:
         module.YtdlpDownloader('youtube', use_saved_cookies=False).download_video('https://source.example/video', 'restricted')
-    assert caught.value.error_code == 'LOGIN_REQUIRED'
+    assert caught.value.error_code == 'YOUTUBE_FORBIDDEN'
     assert len(calls) == 2
 
 

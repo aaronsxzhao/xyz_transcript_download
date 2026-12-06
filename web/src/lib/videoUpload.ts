@@ -10,6 +10,22 @@ const DEFAULT_CHUNKED_VIDEO_UPLOAD_CONCURRENCY = 4
 const MAX_CHUNKED_VIDEO_UPLOAD_CONCURRENCY = 6
 const VIDEO_UPLOAD_ASSEMBLY_POLL_MS = 1500
 
+interface ChunkSession {
+  upload_id: string
+  chunk_size: number
+  total_chunks: number
+  recommended_concurrency?: number
+}
+
+// A retry uses the same File object and signed-in session. File names and sizes
+// alone cannot prove that a newly selected file contains the same media.
+const videoSessions = new WeakMap<File, { generation: number; init: ChunkSession }>()
+const audioSessions = new WeakMap<File, { generation: number; init: ChunkSession }>()
+
+export function canResumePodcastAudio(file: File): boolean {
+  return audioSessions.get(file)?.generation === getAuthGeneration()
+}
+
 export interface VideoUploadStatus {
   upload_id: string
   filename: string
@@ -190,7 +206,7 @@ function toUploadProgress(status: VideoUploadStatus, fallbackName = ''): VideoUp
 async function fetchVideoUploadStatus(uploadId: string, signal?: AbortSignal): Promise<VideoUploadStatus> {
   const res = await authFetchWithTimeout(`${API_BASE}/video-notes/upload/status?upload_id=${encodeURIComponent(uploadId)}`, { signal }, 10000)
   if (!res.ok) {
-    throw new Error(await parseUploadError(res, 'Failed to fetch upload status'))
+    throw new UploadResponseError(await parseUploadError(res, 'Failed to fetch upload status'), res.status)
   }
   return res.json()
 }
@@ -213,28 +229,42 @@ async function uploadVideoFileChunked(
   onProgress?: (progress: VideoUploadProgress) => void,
 ): Promise<{ file_id: string; path: string }> {
   const generation = getAuthGeneration()
-  const initData = new FormData()
-  initData.append('filename', file.name)
-  initData.append('size', String(file.size))
-  initData.append('content_type', file.type || 'application/octet-stream')
-
-  const initRes = await authFetchWithTimeout(`${API_BASE}/video-notes/upload/init`, {
-    method: 'POST',
-    body: initData,
-  }, 15000)
-  if (!initRes.ok) {
-    throw new Error(await parseUploadError(initRes, 'Failed to initialize video upload'))
+  const saved = videoSessions.get(file)
+  let init: ChunkSession | undefined
+  let savedStatus: VideoUploadStatus | undefined
+  if (saved?.generation === generation) {
+    try {
+      savedStatus = await fetchVideoUploadStatus(saved.init.upload_id)
+      assertSessionGeneration(generation)
+      init = saved.init
+      onProgress?.(toUploadProgress(savedStatus, file.name))
+      if (savedStatus.phase === 'complete' && savedStatus.file_id && savedStatus.path) {
+        videoSessions.delete(file)
+        return { file_id: savedStatus.file_id, path: savedStatus.path }
+      }
+    } catch (error) {
+      assertSessionGeneration(generation)
+      if (!(error instanceof UploadResponseError) || error.status !== 404) throw error
+      videoSessions.delete(file)
+    }
   }
 
-  const init = await initRes.json() as {
-    upload_id: string
-    chunk_size: number
-    total_chunks: number
-    recommended_concurrency?: number
+  if (!init) {
+    const initData = new FormData()
+    initData.append('filename', file.name)
+    initData.append('size', String(file.size))
+    initData.append('content_type', file.type || 'application/octet-stream')
+    const initRes = await authFetchWithTimeout(`${API_BASE}/video-notes/upload/init`, {
+      method: 'POST',
+      body: initData,
+    }, 15000)
+    if (!initRes.ok) throw new Error(await parseUploadError(initRes, 'Failed to initialize video upload'))
+    init = await initRes.json() as ChunkSession
+    assertSessionGeneration(generation)
+    videoSessions.set(file, { generation, init })
   }
-  assertSessionGeneration(generation)
 
-  onProgress?.({
+  if (!savedStatus) onProgress?.({
     uploadId: init.upload_id,
     phase: 'initializing',
     filename: file.name,
@@ -248,19 +278,24 @@ async function uploadVideoFileChunked(
     locationLabel: 'Temporary server upload area',
   })
 
+  const session = init
+  const received = new Set(savedStatus?.received_chunks ?? [])
+  const remaining = Array.from({ length: session.total_chunks }, (_, index) => index).filter(index => !received.has(index))
   let nextIndex = 0
-  let completedChunks = 0
-  let completedBytes = 0
+  let completedChunks = received.size
+  let completedBytes = savedStatus?.received_bytes ?? 0
+  let reportedChunks = completedChunks
   let failed = false
-  const requestedConcurrency = init.recommended_concurrency ?? DEFAULT_CHUNKED_VIDEO_UPLOAD_CONCURRENCY
+  const stopChunks = new AbortController()
+  const requestedConcurrency = session.recommended_concurrency ?? DEFAULT_CHUNKED_VIDEO_UPLOAD_CONCURRENCY
   const concurrency = Math.min(
     Math.max(1, requestedConcurrency),
     MAX_CHUNKED_VIDEO_UPLOAD_CONCURRENCY,
-    init.total_chunks,
+    remaining.length,
   )
   const uploadChunk = async (index: number) => {
-    const start = index * init.chunk_size
-    const end = Math.min(file.size, start + init.chunk_size)
+    const start = index * session.chunk_size
+    const end = Math.min(file.size, start + session.chunk_size)
 
     for (let attempt = 0; attempt <= CHUNK_RETRY_ATTEMPTS; attempt++) {
       assertSessionGeneration(generation)
@@ -268,13 +303,13 @@ async function uploadVideoFileChunked(
       try {
         const chunkBlob = file.slice(start, end)
         const chunkForm = new FormData()
-        chunkForm.append('upload_id', init.upload_id)
+        chunkForm.append('upload_id', session.upload_id)
         chunkForm.append('index', String(index))
         chunkForm.append('chunk', chunkBlob, `${file.name}.part-${index}`)
 
         const chunkRes = await authFetchWithTimeout(
           `${API_BASE}/video-notes/upload/chunk`,
-          { method: 'POST', body: chunkForm },
+          { method: 'POST', body: chunkForm, signal: stopChunks.signal },
           CHUNK_UPLOAD_TIMEOUT_MS,
         )
         assertSessionGeneration(generation)
@@ -301,19 +336,23 @@ async function uploadVideoFileChunked(
           }
         }
         if (body.status) {
-          onProgress?.(toUploadProgress(body.status, file.name))
-        } else {
+          if (body.status.received_chunks_count >= reportedChunks) {
+            reportedChunks = body.status.received_chunks_count
+            onProgress?.(toUploadProgress(body.status, file.name))
+          }
+        } else if (completedChunks >= reportedChunks) {
+          reportedChunks = completedChunks
           onProgress?.({
-            uploadId: init.upload_id,
-            phase: completedChunks >= init.total_chunks ? 'uploaded' : 'uploading',
+            uploadId: session.upload_id,
+            phase: completedChunks >= session.total_chunks ? 'uploaded' : 'uploading',
             filename: file.name,
             uploadedBytes: completedBytes,
             assembledBytes: 0,
             totalBytes: file.size,
             uploadedChunks: completedChunks,
-            totalChunks: init.total_chunks,
-            percent: Math.min(100, Math.round((completedChunks / init.total_chunks) * 100)),
-            statusText: `Uploading to server... ${completedChunks}/${init.total_chunks} chunks sent`,
+            totalChunks: session.total_chunks,
+            percent: Math.min(100, Math.round((completedChunks / session.total_chunks) * 100)),
+            statusText: `Uploading to server... ${completedChunks}/${session.total_chunks} chunks sent`,
             locationLabel: 'Temporary server upload area',
           })
         }
@@ -331,17 +370,18 @@ async function uploadVideoFileChunked(
 
   const worker = async () => {
     while (true) {
-      const current = nextIndex
+      const current = remaining[nextIndex]
       nextIndex += 1
-      if (failed || current >= init.total_chunks) return
-      try { await uploadChunk(current) }
-      catch (error) { failed = true; throw error }
+      if (failed || current === undefined) return
+      await uploadChunk(current)
     }
   }
 
   try {
     await Promise.all(Array.from({ length: concurrency }, () => worker()))
   } catch (error) {
+    failed = true
+    stopChunks.abort()
     throw error
   }
   assertSessionGeneration(generation)
@@ -373,6 +413,7 @@ async function uploadVideoFileChunked(
     assertSessionGeneration(generation)
     stopPolling()
     if (completeBody.status) onProgress?.(toUploadProgress(completeBody.status, file.name))
+    videoSessions.delete(file)
     return completeBody
   } finally { stopPolling() }
 
@@ -383,7 +424,7 @@ export async function uploadVideoFile(
   onProgress?: (progress: VideoUploadProgress) => void,
 ): Promise<{ file_id: string; path: string }> {
   const generation = getAuthGeneration()
-  if (file.size > CHUNKED_VIDEO_UPLOAD_THRESHOLD) {
+  if (file.size > CHUNKED_VIDEO_UPLOAD_THRESHOLD || videoSessions.get(file)?.generation === generation) {
     return uploadVideoFileChunked(file, onProgress)
   }
   const uploadId = `simple-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -437,7 +478,7 @@ export async function uploadLocalPodcastAudio(
   options: { title?: string; description?: string } = {}
 ): Promise<LocalAudioUploadResult> {
   const generation = getAuthGeneration()
-  if (file.size > CHUNKED_AUDIO_UPLOAD_THRESHOLD) {
+  if (file.size > CHUNKED_AUDIO_UPLOAD_THRESHOLD || canResumePodcastAudio(file)) {
     return uploadLocalPodcastAudioChunked(file, options)
   }
 
@@ -501,26 +542,41 @@ async function uploadLocalPodcastAudioChunked(
   options: { title?: string; description?: string } = {}
 ): Promise<LocalAudioUploadResult> {
   const generation = getAuthGeneration()
-  const initData = new FormData()
-  initData.append('filename', file.name)
-  initData.append('size', String(file.size))
-
-  const initRes = await authFetch(`${API_BASE}/podcasts/upload-audio/init`, {
-    method: 'POST',
-    body: initData,
-  })
-  if (!initRes.ok) {
-    throw new Error(await parseLocalAudioUploadError(initRes))
+  const saved = audioSessions.get(file)
+  let init: ChunkSession | undefined
+  let received = new Set<number>()
+  if (saved?.generation === generation) {
+    const params = new URLSearchParams({ upload_id: saved.init.upload_id })
+    const status = await authFetchWithTimeout(`${API_BASE}/podcasts/upload-audio/status?${params}`, {}, 10000)
+    assertSessionGeneration(generation)
+    if (status.ok) {
+      const body = await status.json() as { received_chunks: number[] }
+      received = new Set(body.received_chunks)
+      init = saved.init
+    } else if (status.status === 404) {
+      audioSessions.delete(file)
+    } else {
+      throw new Error(await parseLocalAudioUploadError(status))
+    }
   }
 
-  const init = await initRes.json() as {
-    upload_id: string
-    chunk_size: number
-    total_chunks: number
+  if (!init) {
+    const initData = new FormData()
+    initData.append('filename', file.name)
+    initData.append('size', String(file.size))
+    const initRes = await authFetchWithTimeout(`${API_BASE}/podcasts/upload-audio/init`, {
+      method: 'POST',
+      body: initData,
+    }, 15000)
+    if (!initRes.ok) throw new Error(await parseLocalAudioUploadError(initRes))
+    init = await initRes.json() as ChunkSession
+    assertSessionGeneration(generation)
+    audioSessions.set(file, { generation, init })
   }
   assertSessionGeneration(generation)
 
   for (let index = 0; index < init.total_chunks; index += 1) {
+    if (received.has(index)) continue
     const start = index * init.chunk_size
     const end = Math.min(file.size, start + init.chunk_size)
 
@@ -564,15 +620,16 @@ async function uploadLocalPodcastAudioChunked(
   if (options.description) completeData.append('description', options.description)
 
   assertSessionGeneration(generation)
-  const completeRes = await authFetch(`${API_BASE}/podcasts/upload-audio/complete`, {
+  const completeRes = await authFetchWithTimeout(`${API_BASE}/podcasts/upload-audio/complete`, {
     method: 'POST',
     body: completeData,
-  })
+  }, 120000)
   if (!completeRes.ok) {
     throw new Error(await parseLocalAudioUploadError(completeRes))
   }
 
   const result = await completeRes.json()
   assertSessionGeneration(generation)
+  audioSessions.delete(file)
   return result
 }

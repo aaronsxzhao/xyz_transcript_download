@@ -13,6 +13,13 @@ from video_downloader import _classify_ytdlp_error
     ('This video has been removed by the uploader', 'VIDEO_UNAVAILABLE'),
     ('Video unavailable', 'VIDEO_UNAVAILABLE'),
     ('Sign in to confirm your age. This video is age-restricted', 'AGE_RESTRICTED'),
+    ('HTTP Error 403: Forbidden', 'YOUTUBE_FORBIDDEN'),
+    ('Requested format is not available', 'FORMAT_UNAVAILABLE'),
+    ('The provided YouTube account cookies are no longer valid', 'YOUTUBE_COOKIE_EXPIRED'),
+    ('Failed to load cookies', 'YOUTUBE_COOKIE_INVALID'),
+    ('No supported JavaScript runtime', 'YOUTUBE_RUNTIME_UNAVAILABLE'),
+    ('Connection timed out', 'YOUTUBE_TIMEOUT'),
+    ('HTTP Error 502: Bad Gateway', 'YOUTUBE_NETWORK_ERROR'),
 ])
 def test_specific_youtube_failure_is_preserved(message, code):
     result = _classify_ytdlp_error(RuntimeError(message), 'youtube')

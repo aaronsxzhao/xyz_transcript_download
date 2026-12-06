@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, ConfigDict
 
 from api.auth import get_current_user, User
 from logger import get_logger
+from platform_cookie_import import MAX_COOKIE_BYTES, PLATFORM_DOMAINS, normalize_cookie_import
 
 logger = get_logger("cookies")
 
@@ -312,17 +313,6 @@ def _cookies_dict_to_netscape(cookies: dict, domain: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _simple_cookie_to_netscape(cookie_str: str, domain: str) -> str:
-    """Convert a simple 'key=val; key=val' cookie string to Netscape format."""
-    cookies = {}
-    for pair in cookie_str.split(";"):
-        pair = pair.strip()
-        if "=" in pair:
-            key, val = pair.split("=", 1)
-            cookies[key.strip()] = val.strip()
-    return _cookies_dict_to_netscape(cookies, domain)
-
-
 # ==================== Douyin QR Code Login ====================
 
 DOUYIN_HEADERS = {
@@ -515,127 +505,62 @@ class BrowserImportRequest(BaseModel):
     browser: str = "chrome"
 
 
+def _validated_cookie(platform: str, text: str, *, allow_header: bool = False) -> tuple[str, int]:
+    try:
+        return normalize_cookie_import(platform, text, allow_header=allow_header)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+
+
+def _save_imported_cookie(platform: str, cookie: str, user: Optional[User]):
+    from cookie_manager import get_cookie_manager
+    try:
+        get_cookie_manager(user.id if user else None).set_cookie(platform, cookie)
+    except Exception:
+        raise HTTPException(status_code=503, detail="Could not save platform credentials. Retry when account storage is available.") from None
+
+
 @router.post("/import-browser")
 def import_browser_cookies(data: BrowserImportRequest, user: Optional[User] = Depends(get_current_user)):
-    """Extract cookies from a local browser using yt-dlp's cookies_from_browser.
-
-    Works when the server runs on the same machine as the browser (local mode).
-    On cloud/Docker deployments, returns a clear error suggesting file upload instead.
-    """
+    """Import from the local browser only when the user requests it."""
     from config import USE_SUPABASE
     if USE_SUPABASE:
         raise HTTPException(status_code=400, detail="Upload a cookies.txt file from your device when using the cloud app")
-    domain = PLATFORM_DOMAINS.get(data.platform)
-    if not domain:
-        raise HTTPException(status_code=400, detail=f"Unknown platform: {data.platform}")
-    if data.browser.lower() not in SUPPORTED_BROWSERS:
-        raise HTTPException(status_code=400, detail=f"Unsupported browser: {data.browser}")
+    if data.platform not in PLATFORM_DOMAINS:
+        raise HTTPException(status_code=400, detail="Unknown cookie platform.")
+    browser = data.browser.lower()
+    if browser not in SUPPORTED_BROWSERS:
+        raise HTTPException(status_code=400, detail="Unsupported browser.")
 
-    import tempfile
-    import os
-    cookie_file = tempfile.mktemp(suffix=".txt")
-
+    from io import StringIO
+    from platform_cookie_import import cookie_matches_platform
     try:
         import yt_dlp
-        opts = {
-            "cookiesfrombrowser": (data.browser.lower(),),
-            "cookiefile": cookie_file,
-            "quiet": True,
-            "no_warnings": True,
-        }
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            pass
+        from yt_dlp.cookies import YoutubeDLCookieJar
+        from youtube_errors import QuietYoutubeLogger
 
-        if not os.path.exists(cookie_file):
-            raise HTTPException(status_code=500, detail="Cookie extraction produced no output")
-
-        raw = open(cookie_file, "r", encoding="utf-8").read()
-        raw_lines = raw.strip().splitlines()
-
-        filtered = ["# Netscape HTTP Cookie File", ""]
-        count = 0
-        bare_domain = domain.lstrip(".")
-        for line in raw_lines:
-            if not line.strip() or line.startswith("#"):
-                continue
-            parts = line.split("\t")
-            if len(parts) >= 7:
-                ld = parts[0].lstrip(".")
-                if bare_domain in ld or ld in bare_domain:
-                    filtered.append(line)
-                    count += 1
-
-        if count == 0:
-            return {
-                "success": False,
-                "message": f"No {data.platform} cookies found in {data.browser}. "
-                           f"Make sure you are logged in to {data.platform} in {data.browser}.",
-                "cookie_count": 0,
-            }
-
-        netscape = "\n".join(filtered) + "\n"
-        from cookie_manager import get_cookie_manager
-        get_cookie_manager(user.id if user else None).set_cookie(data.platform, netscape)
-        logger.info(f"Browser import ({data.browser}) for {data.platform}: {count} cookies saved")
-        return {
-            "success": True,
-            "message": f"Imported {count} cookies for {data.platform} from {data.browser}",
-            "cookie_count": count,
-        }
-
+        with yt_dlp.YoutubeDL({"cookiesfrombrowser": (browser,), "logger": QuietYoutubeLogger()}) as ydl:
+            jar = YoutubeDLCookieJar()
+            for cookie in ydl.cookiejar:
+                if cookie_matches_platform(data.platform, cookie.domain):
+                    jar.set_cookie(cookie)
+            with StringIO() as buffer:
+                jar.save(buffer)
+                raw = buffer.getvalue()
     except ImportError:
-        raise HTTPException(status_code=500, detail="yt-dlp not available")
-    except Exception as e:
-        err = str(e)
-        if "no suitable" in err.lower() or "could not find" in err.lower() or "browser" in err.lower():
-            return {
-                "success": False,
-                "message": f"Could not access {data.browser} cookies. "
-                           f"If running on a remote server, use 'Upload cookies.txt' instead. "
-                           f"If running locally, make sure {data.browser} is installed.",
-                "cookie_count": 0,
-            }
-        logger.error(f"Browser cookie import failed: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=503, detail="Local browser import requires yt-dlp.") from None
+    except Exception:
         return {
             "success": False,
-            "message": f"Failed to extract cookies: {type(e).__name__}: {str(e)[:200]}",
+            "message": "Could not read this browser on the server. Use Upload cookies.txt if your browser runs on another device.",
             "cookie_count": 0,
         }
-    finally:
-        if os.path.exists(cookie_file):
-            os.unlink(cookie_file)
-
-
-# ==================== Cookie Helper (simple string conversion) ====================
-
-PLATFORM_DOMAINS = {
-    "bilibili": ".bilibili.com",
-    "youtube": ".youtube.com",
-    "douyin": ".douyin.com",
-    "kuaishou": ".kuaishou.com",
-}
-
-YOUTUBE_COOKIE_KEY_HINTS = {"SID", "SSID", "HSID", "APISID", "SAPISID", "LOGIN_INFO"}
-
-
-def _domain_matches_platform(platform: str, line_domain: str) -> bool:
-    normalized = (line_domain or "").strip().lower().lstrip(".")
-    if not normalized:
-        return False
-
-    if platform == "youtube":
-      if (
-          normalized.endswith("youtube.com") or
-          normalized.endswith("youtu.be") or
-          normalized.endswith("google.com") or
-          normalized.endswith("google.com.hk") or
-          normalized.endswith("youtube-nocookie.com")
-      ):
-          return True
-      return False
-
-    domain = PLATFORM_DOMAINS.get(platform, "").lstrip(".")
-    return bool(domain) and (domain in normalized or normalized in domain)
+    try:
+        cookie, count = _validated_cookie(data.platform, raw)
+    except HTTPException as error:
+        return {"success": False, "message": error.detail, "cookie_count": 0}
+    _save_imported_cookie(data.platform, cookie, user)
+    return {"success": True, "message": f"Imported {count} cookies for {data.platform}", "cookie_count": count}
 
 
 class SimpleCookieUpdate(BaseModel):
@@ -645,39 +570,8 @@ class SimpleCookieUpdate(BaseModel):
 
 @router.post("/save-simple")
 def save_simple_cookie(data: SimpleCookieUpdate, user: Optional[User] = Depends(get_current_user)):
-    """Accept a simple 'key=val; key=val' cookie string and save it in Netscape format."""
-    domain = PLATFORM_DOMAINS.get(data.platform)
-    if not domain:
-        raise HTTPException(status_code=400, detail=f"Unknown platform: {data.platform}")
-    if not data.cookie_string.strip():
-        raise HTTPException(status_code=400, detail="Cookie string is empty")
-
-    if data.platform == "youtube":
-        cookie_names = {
-            part.split("=", 1)[0].strip()
-            for part in data.cookie_string.split(";")
-            if "=" in part
-        }
-        if not (cookie_names & YOUTUBE_COOKIE_KEY_HINTS):
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "This YouTube cookie string does not include the critical auth cookies "
-                    "(such as SID / SAPISID / LOGIN_INFO) that cloud downloads usually need. "
-                    "Please use the cookies.txt file upload method from a logged-in YouTube browser session."
-                ),
-            )
-
-    netscape = _simple_cookie_to_netscape(data.cookie_string, domain)
-    from cookie_manager import get_cookie_manager
-    try:
-        get_cookie_manager(user.id if user else None).set_cookie(data.platform, netscape)
-    except Exception as e:
-        logger.error(f"Failed to save cookies for {data.platform}: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to save cookies: {e}. Please check your database configuration.",
-        )
+    cookie, _ = _validated_cookie(data.platform, data.cookie_string, allow_header=True)
+    _save_imported_cookie(data.platform, cookie, user)
     return {"message": f"Cookies saved for {data.platform}"}
 
 
@@ -687,86 +581,29 @@ async def upload_cookie_file(
     file: UploadFile = File(...),
     user: Optional[User] = Depends(get_current_user),
 ):
-    """Accept a Netscape cookies.txt file upload and save it for the given platform.
-
-    Browser extensions like 'Get cookies.txt LOCALLY' export this format,
-    which includes httpOnly cookies that document.cookie cannot access.
-    """
-    domain = PLATFORM_DOMAINS.get(platform)
-    if not domain:
-        raise HTTPException(status_code=400, detail=f"Unknown platform: {platform}")
-
-    content = await file.read()
     try:
-        text = content.decode("utf-8")
+        content = await file.read(MAX_COOKIE_BYTES + 1)
+    finally:
+        await file.close()
+    if len(content) > MAX_COOKIE_BYTES:
+        raise HTTPException(status_code=413, detail="Cookie input must be 1 MiB or smaller.")
+    try:
+        text = content.decode("utf-8-sig")
     except UnicodeDecodeError:
-        raise HTTPException(status_code=400, detail="File must be a text file (cookies.txt)")
-
-    if not text.strip():
-        raise HTTPException(status_code=400, detail="Cookie file is empty")
-
-    lines = text.strip().splitlines()
-    filtered_lines = ["# Netscape HTTP Cookie File", ""]
-    cookie_count = 0
-    cookie_names: set[str] = set()
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        # #HttpOnly_ prefix marks httpOnly cookies — these are valid entries, not comments
-        if line.startswith("#HttpOnly_"):
-            line = line[len("#HttpOnly_"):]
-        elif line.startswith("#"):
-            continue
-        parts = line.split("\t")
-        if len(parts) >= 7:
-            line_domain = parts[0]
-            if _domain_matches_platform(platform, line_domain):
-                filtered_lines.append(line)
-                cookie_count += 1
-                if parts[5]:
-                    cookie_names.add(parts[5])
-
-    if cookie_count == 0:
-        raise HTTPException(
-            status_code=400,
-            detail=f"No cookies found for {platform} (domain {domain}) in the uploaded file. "
-                   f"Make sure you exported cookies from the correct website.",
-        )
-
-    if platform == "youtube" and not (cookie_names & YOUTUBE_COOKIE_KEY_HINTS):
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "The uploaded YouTube cookies.txt file is missing the critical auth cookies "
-                "(such as SID / SAPISID / LOGIN_INFO). Re-export cookies from a browser where "
-                "YouTube is already logged in, using the cookies.txt extension."
-            ),
-        )
-
-    netscape = "\n".join(filtered_lines) + "\n"
-    from cookie_manager import get_cookie_manager
-    try:
-        await asyncio.to_thread(get_cookie_manager(user.id if user else None).set_cookie, platform, netscape)
-    except Exception as e:
-        logger.error(f"Failed to save cookies for {platform}: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to save cookies: {e}. Please check your database configuration.",
-        )
-    logger.info(
-        f"Uploaded cookies.txt for {platform}: {cookie_count} cookies saved, "
-        f"key_sample={sorted(cookie_names)[:15]}"
-    )
-    return {"message": f"Saved {cookie_count} cookies for {platform}", "cookie_count": cookie_count}
+        raise HTTPException(status_code=400, detail="File must be a UTF-8 Netscape cookies.txt file.") from None
+    cookie, count = _validated_cookie(platform, text)
+    await asyncio.to_thread(_save_imported_cookie, platform, cookie, user)
+    return {"message": f"Saved {count} cookies for {platform}", "cookie_count": count}
 
 
 @router.get("/{platform}")
 def get_cookie(platform: str, user: Optional[User] = Depends(get_current_user)):
     """Get cookie status for a platform (does not return actual cookie data for security)."""
     from cookie_manager import get_cookie_manager
-    mgr = get_cookie_manager(user.id if user else None)
-    cookie = mgr.get_cookie(platform)
+    try:
+        cookie = get_cookie_manager(user.id if user else None).get_cookie(platform, strict=True)
+    except Exception:
+        raise HTTPException(status_code=503, detail="Cannot read saved platform accounts. Please retry.") from None
     return {
         "platform": platform,
         "has_cookie": bool(cookie),
@@ -777,9 +614,8 @@ def get_cookie(platform: str, user: Optional[User] = Depends(get_current_user)):
 @router.post("")
 def update_cookie(data: CookieUpdate, user: Optional[User] = Depends(get_current_user)):
     """Set or update cookie for a platform."""
-    from cookie_manager import get_cookie_manager
-    mgr = get_cookie_manager(user.id if user else None)
-    mgr.set_cookie(data.platform, data.cookie_data)
+    cookie, _ = _validated_cookie(data.platform, data.cookie_data, allow_header=True)
+    _save_imported_cookie(data.platform, cookie, user)
     return {"message": f"Cookie updated for {data.platform}"}
 
 

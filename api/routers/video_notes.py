@@ -16,7 +16,10 @@ from fastapi import APIRouter, HTTPException, BackgroundTasks, Depends, UploadFi
 from api.media import sign_media_urls
 from api.auth import get_current_user, User
 from api.local_media import LOCAL_VIDEO_CHANNEL, LOCAL_VIDEO_EXTENSIONS
-from api.upload_chunks import save_upload_chunk, validated_upload_parts
+from api.upload_chunks import (
+    assemble_upload_parts, expected_chunk_size, publish_upload_part, remove_upload_parts,
+    save_upload_chunk, upload_session_lock, validated_upload_parts, write_upload_metadata,
+)
 from api.routers.processing import (
     manager, get_main_loop, ConnectionManager,
 )
@@ -36,6 +39,7 @@ router = APIRouter()
 
 from resource_scheduler import TASK_EXECUTOR, start_task, task_started_at
 VIDEO_EXECUTOR = TASK_EXECUTOR
+OPTIONAL_VIDEO_SECONDS = 300
 
 _list_cache: dict = {}
 _LIST_TTL = 5.0
@@ -55,7 +59,6 @@ _video_attempts: dict[str, int] = {}
 _video_worker = threading.local()
 _video_locks: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
 _video_workers: set[asyncio.Task] = set()
-_upload_meta_lock = threading.Lock()
 _last_upload_cleanup = 0.0
 
 
@@ -87,55 +90,21 @@ def _session_chunk_path(upload_id: str, index: int) -> Path:
     return _upload_session_dir(upload_id) / f"{index:06d}.part"
 
 
-def _cleanup_upload_session(upload_id: str):
-    try:
-        shutil.rmtree(_upload_session_dir(upload_id), ignore_errors=True)
-    except Exception:
-        pass
-
-
-def _cleanup_upload_parts(upload_id: str):
-    session_dir = _upload_session_dir(upload_id)
-    if not session_dir.exists():
-        return
-    for part_path in session_dir.glob("*.part"):
-        part_path.unlink(missing_ok=True)
-
-
-def _read_upload_meta_unlocked(upload_id: str) -> dict:
-    meta_path = _session_meta_path(upload_id)
-    if not meta_path.exists():
-        raise FileNotFoundError(upload_id)
-    return json.loads(meta_path.read_text(encoding="utf-8"))
-
-
-def _write_upload_meta_unlocked(upload_id: str, meta: dict) -> dict:
+def _write_upload_meta(upload_id: str, meta: dict) -> dict:
     meta["last_updated"] = time.time()
-    _session_meta_path(upload_id).write_text(json.dumps(meta), encoding="utf-8")
-    return meta
+    return write_upload_metadata(_session_meta_path(upload_id), meta)
 
 
-def _get_upload_meta(upload_id: str) -> dict:
-    with _upload_meta_lock:
-        return _read_upload_meta_unlocked(upload_id)
-
-
-def _update_upload_meta(upload_id: str, updater) -> dict:
-    with _upload_meta_lock:
-        meta = _read_upload_meta_unlocked(upload_id)
-        meta = updater(meta) or meta
-        return _write_upload_meta_unlocked(upload_id, meta)
-
-
-def _mark_upload_failed(upload_id: str, error: str):
+def _get_upload_meta(upload_id: str, user: Optional[User]) -> dict:
     try:
-        _update_upload_meta(upload_id, lambda meta: {
-            **meta,
-            "phase": "failed",
-            "error": error,
-        })
-    except Exception:
-        pass
+        meta = json.loads(_session_meta_path(upload_id).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Upload session not found") from None
+    except (OSError, ValueError):
+        raise HTTPException(status_code=500, detail="Upload session is unavailable") from None
+    if meta.get("user_id") != (user.id if user else None):
+        raise HTTPException(status_code=403, detail="Upload session does not belong to this user")
+    return meta
 
 
 def _maybe_cleanup_stale_uploads(force: bool = False):
@@ -151,12 +120,13 @@ def _maybe_cleanup_stale_uploads(force: bool = False):
             continue
         meta_path = session_dir / "meta.json"
         try:
-            last_updated = meta_path.stat().st_mtime if meta_path.exists() else session_dir.stat().st_mtime
-        except Exception:
+            with upload_session_lock(session_dir, blocking=False):
+                last_updated = meta_path.stat().st_mtime if meta_path.exists() else session_dir.stat().st_mtime
+                if last_updated < stale_before:
+                    shutil.rmtree(session_dir, ignore_errors=True)
+                    cleaned += 1
+        except OSError:
             continue
-        if last_updated < stale_before:
-            shutil.rmtree(session_dir, ignore_errors=True)
-            cleaned += 1
     _last_upload_cleanup = now
     if cleaned:
         logger.info(f"Cleaned up {cleaned} stale upload session(s)")
@@ -404,9 +374,11 @@ def process_video_note_sync(
     _video_worker.task_id = task_id
     _video_worker.attempt_id = attempt_id
     from video_task_db import get_video_task_db
+    from video_downloader import VideoDownloadError
     db = get_video_task_db()
     downloader = None
     video_download_future = None
+    isolated_video_preparation = False
     download_stop = threading.Event()
     try:
         if coverage_review:
@@ -472,7 +444,10 @@ def process_video_note_sync(
         llm_model = llm_settings["model"]
         if video_understanding and llm_settings["base_url"].rstrip('/') == "https://api.groq.com/openai/v1":
             raise ValueError("Groq summaries use the transcript. Turn off Video Understanding, or choose a vision-capable provider in Settings.")
-        from video_downloader import get_downloader, detect_platform, normalize_video_url, VideoDownloadError
+        from video_downloader import (
+            get_downloader, detect_platform, normalize_video_url,
+            YoutubeDownloader, YtdlpDownloader, youtube_download_error,
+        )
         from cookie_manager import get_cookie_manager
         from note_summarizer import get_note_summarizer
         from screenshot_extractor import (
@@ -483,7 +458,22 @@ def process_video_note_sync(
             extract_first_frame_thumbnail,
         )
 
-        cookie_mgr = get_cookie_manager(user_id)
+        def read_platform_cookie(source_platform):
+            if source_platform == "youtube":
+                try:
+                    return get_cookie_manager(user_id).get_cookie(source_platform, strict=True)
+                except Exception:
+                    raise youtube_download_error("storage_unavailable") from None
+            return get_cookie_manager(user_id).get_cookie(source_platform)
+
+        def task_downloader(source_platform, cookies):
+            instance = get_downloader(source_platform, cookies)
+            if isinstance(instance, YtdlpDownloader):
+                instance.media_owner = user_id
+            if isinstance(instance, YoutubeDownloader):
+                instance.use_saved_cookies = False
+            return instance
+
         if is_video_task_cancelled(task_id):
             _update_task_status(db, task_id, "cancelled", 0, "Cancelled", user_id)
             _clear_cancelled(task_id)
@@ -497,7 +487,7 @@ def process_video_note_sync(
         if platform == 'bilibili':
             from bilibili_parts import prepare_parts, same_part_source
             from resource_scheduler import NETWORK_EXECUTOR
-            downloader = get_downloader(platform, cookie_mgr.get_cookie(platform))
+            downloader = task_downloader(platform, read_platform_cookie(platform))
             _update_task_status(db, task_id, 'parsing', 3, 'Checking Bilibili parts before processing…', user_id)
             manifest_future = NETWORK_EXECUTOR.submit(downloader.resolve_parts, url)
             try:
@@ -574,42 +564,59 @@ def process_video_note_sync(
         media_warning = ''
         visual_context = ''
         video_prepared = False
+        video_deadline = 0
 
         def start_video_preparation(independent_download=False):
-            nonlocal video_download_future
+            nonlocal video_download_future, video_deadline, isolated_video_preparation, media_warning
             from processing_execution import CURRENT
             if video_download_future is not None or not CURRENT.get() or not ('screenshot' in formats or video_understanding):
                 return
             # Some sources derive audio from the same video file. Start those
             # only after audio extraction; independent platforms use a separate
             # downloader to avoid racing mutable metadata/cookie state.
-            media_downloader = get_downloader(platform, cookie_mgr.get_cookie(platform)) if independent_download else downloader
-            if media_downloader is None:
-                media_downloader = get_downloader(platform, cookie_mgr.get_cookie(platform))
+            try:
+                if independent_download and isinstance(downloader, YoutubeDownloader):
+                    media_downloader = downloader.fork_for_video()
+                elif independent_download or downloader is None:
+                    media_downloader = task_downloader(platform, read_platform_cookie(platform))
+                else:
+                    media_downloader = downloader
+            except VideoDownloadError as error:
+                media_warning = str(error)
+                return
+            isolated_video_preparation = isinstance(media_downloader, YtdlpDownloader)
+            video_deadline = time.monotonic() + OPTIONAL_VIDEO_SECONDS
             media_title = title
             def check_media(*_):
                 from processing_parallel import check_cancelled
                 check_cancelled()
                 if download_stop.is_set() or is_video_task_cancelled(task_id) or (attempt_id is not None and attempt_id != _video_attempts.get(task_id)):
                     raise VideoCancelledException('Cancelled during video preparation')
+                if isolated_video_preparation and time.monotonic() >= video_deadline:
+                    raise VideoDownloadError('Optional video preparation reached its time limit.')
             def prepare():
                 check_media()
                 path = media_downloader.download_video(url, task_id, video_quality=video_quality, progress_callback=check_media)
                 check_media()
                 context = ''
                 if path and video_understanding:
+                    from video_understanding import GRIDS_DIR, extract_frame_grids, analyze_grids
+                    grid_source = f"{task_id}-{uuid.uuid4().hex}" if isolated_video_preparation else task_id
                     try:
-                        from video_understanding import extract_frame_grids, analyze_grids
-                        grids = extract_frame_grids(str(path), task_id, interval=video_interval,
+                        grids = extract_frame_grids(str(path), grid_source, interval=video_interval,
                             grid_cols=grid_cols, grid_rows=grid_rows, check_cancel=check_media)
                         check_media()
                         if grids:
-                            context = analyze_grids(grids, title=media_title, **llm_settings)
+                            context = analyze_grids(grids, title=media_title, check_cancel=check_media, **llm_settings)
                     except Exception as error:
                         from summary_errors import is_cancellation
                         if is_cancellation(error):
                             raise
                         logger.warning('Optional visual analysis failed: %s', type(error).__name__)
+                    finally:
+                        if isolated_video_preparation:
+                            for grid in GRIDS_DIR.glob(f"{grid_source}_grid_*.jpg"):
+                                grid.unlink(missing_ok=True)
                 check_media()
                 return path, context
             import contextvars
@@ -621,7 +628,8 @@ def process_video_note_sync(
             if video_prepared or video_download_future is None:
                 return
             try:
-                video_path, visual_context = video_download_future.result(timeout=300)
+                wait_seconds = max(0, video_deadline - time.monotonic()) if isolated_video_preparation else OPTIONAL_VIDEO_SECONDS
+                video_path, visual_context = video_download_future.result(timeout=wait_seconds)
             except (VideoDownloadError, SocialSourceError, FutureTimeout):
                 download_stop.set()
                 video_path = None
@@ -648,8 +656,7 @@ def process_video_note_sync(
             url = normalize_video_url(url, platform)
             is_local = platform == "local"
 
-            cookies = cookie_mgr.get_cookie(platform)
-            logger.info(f"[{task_id}] Platform={platform}, has_cookies={bool(cookies)}, cookie_len={len(cookies) if cookies else 0}")
+            cookies = read_platform_cookie(platform)
 
             if platform == "bilibili" and not cookies:
                 _update_task_status(
@@ -666,7 +673,7 @@ def process_video_note_sync(
                     "may fail due to bot detection. Recommend uploading cookies."
                 )
 
-            downloader = downloader or get_downloader(platform, cookies)
+            downloader = downloader or task_downloader(platform, cookies)
 
             metadata = None
             try:
@@ -717,12 +724,14 @@ def process_video_note_sync(
                 _clear_cancelled(task_id)
                 return
 
-            if platform in ('bilibili', 'youtube'):
+            if platform == 'bilibili':
                 start_video_preparation(independent_download=True)
 
             # Phase 2: Check for subtitles first (avoids downloading audio entirely)
             _update_task_status(db, task_id, "downloading", 12, "Checking for existing subtitles on platform...", user_id)
             subtitles = downloader.get_subtitles(url, task_id)
+            if platform == 'youtube':
+                start_video_preparation(independent_download=True)
 
             if subtitles:
                 _update_task_status(db, task_id, "transcribing", 24, "Found platform subtitles — skipping audio download", user_id)
@@ -877,8 +886,8 @@ def process_video_note_sync(
                 if not platform:
                     platform = detect_platform(url)
                 if platform and downloader is None:
-                    cookies = cookie_mgr.get_cookie(platform)
-                    downloader = get_downloader(platform, cookies)
+                    cookies = read_platform_cookie(platform)
+                    downloader = task_downloader(platform, cookies)
                 if downloader:
                     video_path = downloader.download_video(url,task_id,video_quality=video_quality,progress_callback=video_progress)
             except (VideoDownloadError, SocialSourceError) as e:
@@ -1029,6 +1038,9 @@ def process_video_note_sync(
         _clear_cancelled(task_id)
         db.flush_task(task_id)
         logger.info(f"Video task cancelled: {task_id}")
+    except VideoDownloadError as e:
+        _update_task_status(db, task_id, "failed", 0, str(e), user_id, error=e.error_code)
+        db.flush_task(task_id)
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -1046,12 +1058,12 @@ def process_video_note_sync(
         download_stop.set()
         if video_download_future is not None:
             video_download_future.cancel()
-            # A running request cannot be force-killed. Drain its current bounded
-            # operation before releasing this attempt or cleaning its files.
-            try:
-                video_download_future.result()
-            except BaseException:
-                pass
+            if not isolated_video_preparation:
+                # These adapters can share temporary source files with transcription.
+                try:
+                    video_download_future.result()
+                except BaseException:
+                    pass
         if platform == 'web' and downloader is not None:
             cleanup = getattr(downloader, 'cleanup', None)
             if cleanup:
@@ -1863,15 +1875,16 @@ def init_chunked_upload(
     if ext not in LOCAL_VIDEO_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"Unsupported format: {ext}")
 
+    if size <= 0:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
     upload_id = str(uuid.uuid4())[:16]
     session_dir = _upload_session_dir(upload_id)
-    session_dir.mkdir(parents=True, exist_ok=True)
+    session_dir.mkdir(parents=True)
     chunk_size = VIDEO_UPLOAD_CHUNK_SIZE
-    total_size = max(0, int(size or 0))
-    total_chunks = max(1, (total_size + chunk_size - 1) // chunk_size)
-    meta = {
+    total_chunks = (size + chunk_size - 1) // chunk_size
+    _write_upload_meta(upload_id, {
         "filename": Path(filename).name,
-        "size": total_size,
+        "size": size,
         "content_type": content_type or "",
         "ext": ext,
         "user_id": user.id if user else None,
@@ -1879,12 +1892,11 @@ def init_chunked_upload(
         "received_bytes": 0,
         "assembled_bytes": 0,
         "received_chunks": [],
+        "chunk_size": chunk_size,
         "total_chunks": total_chunks,
         "phase": "initializing",
         "error": "",
-    }
-    with _upload_meta_lock:
-        _write_upload_meta_unlocked(upload_id, meta)
+    })
     return {
         "upload_id": upload_id,
         "chunk_size": chunk_size,
@@ -1901,49 +1913,39 @@ async def upload_video_chunk(
     user: Optional[User] = Depends(get_current_user),
 ):
     """Upload one chunk of a local video file."""
-    try:
-        meta = _get_upload_meta(upload_id)
-    except FileNotFoundError:
-        raise HTTPException(status_code=404, detail="Upload session not found")
-    except Exception:
-        _cleanup_upload_session(upload_id)
-        raise HTTPException(status_code=500, detail="Upload session is corrupted")
-
-    if meta.get("user_id") != (user.id if user else None):
-        raise HTTPException(status_code=403, detail="Upload session does not belong to this user")
-
-    if index < 0:
-        raise HTTPException(status_code=400, detail="Chunk index must be >= 0")
-    total_chunks = int(meta.get("total_chunks") or 0)
-    if total_chunks and index >= total_chunks:
-        raise HTTPException(status_code=400, detail=f"Chunk index {index} is out of range")
-
+    meta = _get_upload_meta(upload_id, user)
+    expected = expected_chunk_size(meta, index)
     part_path = _session_chunk_path(upload_id, index)
-    total_size, previous_size = await save_upload_chunk(chunk, part_path)
+
+    def publish(temporary_path, size):
+        with upload_session_lock(part_path.parent):
+            current = _get_upload_meta(upload_id, user)
+            if current.get("phase") == "complete":
+                return current, size
+            current = publish_upload_part(temporary_path, part_path, index, size, current)
+            current["phase"] = "uploaded" if len(current["received_chunks"]) >= int(current.get("total_chunks") or 0) else "uploading"
+            current["error"] = ""
+            return _write_upload_meta(upload_id, current), size
 
     try:
-        status = _update_upload_meta(upload_id, lambda current: {
-            **current,
-            "received_bytes": max(0, int(current.get("received_bytes") or 0) - previous_size + total_size),
-            "received_chunks": sorted({
-                *[int(i) for i in current.get("received_chunks", [])],
-                index,
-            }),
-            "phase": "uploaded" if len({
-                *[int(i) for i in current.get("received_chunks", [])],
-                index,
-            }) >= int(current.get("total_chunks") or 0) else "uploading",
-            "error": "",
-        })
-    except Exception:
-        _mark_upload_failed(upload_id, "Failed to record uploaded chunk")
-        raise HTTPException(status_code=500, detail="Failed to record uploaded chunk")
-
+        status, size = await save_upload_chunk(chunk, part_path, expected, publish)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Upload session not found") from None
     return {
         "upload_id": upload_id,
         "index": index,
-        "size": total_size,
+        "size": size,
         "status": _upload_status_payload(upload_id, status),
+    }
+
+
+def _completed_video_upload(upload_id: str, meta: dict) -> dict:
+    return {
+        "file_id": meta["file_id"],
+        "filename": meta.get("filename", ""),
+        "path": meta["path"],
+        "size": meta["assembled_bytes"],
+        "status": _upload_status_payload(upload_id, meta),
     }
 
 
@@ -1952,91 +1954,45 @@ def complete_chunked_upload(
     upload_id: str = Form(...),
     user: Optional[User] = Depends(get_current_user),
 ):
-    """Finalize a chunked upload and assemble the saved local file."""
-    try:
-        meta = _get_upload_meta(upload_id)
-    except FileNotFoundError:
-        raise HTTPException(status_code=404, detail="Upload session not found")
-    except Exception:
-        _cleanup_upload_session(upload_id)
-        raise HTTPException(status_code=500, detail="Upload session is corrupted")
-
-    if meta.get("user_id") != (user.id if user else None):
-        raise HTTPException(status_code=403, detail="Upload session does not belong to this user")
+    """Assemble the video once and return the same receipt on retry."""
+    from api.local_media import get_local_video_dir
 
     session_dir = _upload_session_dir(upload_id)
-    part_paths = validated_upload_parts(
-        session_dir, int(meta.get("total_chunks") or 0), int(meta.get("size") or 0),
-    )
-
     try:
-        meta = _update_upload_meta(upload_id, lambda current: {
-            **current,
-            "phase": "assembling",
-            "assembled_bytes": 0,
-            "error": "",
-        })
-    except Exception:
-        raise HTTPException(status_code=500, detail="Failed to start upload finalization")
+        with upload_session_lock(session_dir):
+            meta = _get_upload_meta(upload_id, user)
+            if meta.get("phase") == "complete":
+                return _completed_video_upload(upload_id, meta)
 
-    file_id = str(uuid.uuid4())[:12]
-    ext = meta.get("ext") or Path(meta.get("filename", "")).suffix.lower()
-    from api.local_media import get_local_video_dir
-    save_path = get_local_video_dir(user.id if user else None) / f"{file_id}{ext}"
-    bytes_written = 0
+            expected = int(meta.get("size") or 0)
+            ext = meta.get("ext") or Path(meta.get("filename", "")).suffix.lower()
+            if ext not in LOCAL_VIDEO_EXTENSIONS:
+                raise HTTPException(status_code=400, detail="Unsupported video format")
+            save_path = get_local_video_dir(user.id if user else None) / f"{upload_id}{ext}"
+            parts = validated_upload_parts(session_dir, int(meta.get("total_chunks") or 0), expected)
 
-    try:
-        with open(save_path, "wb") as out:
-            for part_path in part_paths:
-                with open(part_path, "rb") as src:
-                    shutil.copyfileobj(src, out, length=VIDEO_UPLOAD_ASSEMBLY_COPY_BYTES)
-                bytes_written += part_path.stat().st_size
-                part_path.unlink(missing_ok=True)
-                _snapshot = bytes_written
-                _update_upload_meta(upload_id, lambda current, _bw=_snapshot: {
-                    **current,
-                    "phase": "assembling",
-                    "assembled_bytes": _bw,
-                })
-    except Exception:
-        save_path.unlink(missing_ok=True)
-        # Best-effort cleanup of any chunks not yet unlinked by the loop above
-        # so a failed assembly doesn't leak ~hundreds of MB on the persistent
-        # disk until the 24h stale sweep runs.
-        _cleanup_upload_parts(upload_id)
-        _mark_upload_failed(upload_id, "Failed to assemble uploaded file")
-        raise HTTPException(status_code=500, detail="Failed to assemble uploaded file")
+            def progress(size):
+                meta.update(phase="assembling", assembled_bytes=size, error="")
+                _write_upload_meta(upload_id, meta)
 
-    expected_size = int(meta.get("size") or 0)
-    if expected_size > 0 and bytes_written != expected_size:
-        save_path.unlink(missing_ok=True)
-        _mark_upload_failed(
-            upload_id,
-            f"Upload incomplete: expected {expected_size} bytes, received {bytes_written} bytes",
-        )
-        raise HTTPException(
-            status_code=400,
-            detail=f"Upload incomplete: expected {expected_size} bytes, received {bytes_written} bytes",
-        )
-
-    final_meta = _update_upload_meta(upload_id, lambda current: {
-        **current,
-        "phase": "complete",
-        "file_id": file_id,
-        "path": str(save_path),
-        "assembled_bytes": bytes_written,
-        "received_bytes": max(bytes_written, int(current.get("received_bytes") or 0)),
-        "error": "",
-    })
-    _cleanup_upload_parts(upload_id)
-
-    return {
-        "file_id": file_id,
-        "filename": meta.get("filename", ""),
-        "path": str(save_path),
-        "size": bytes_written,
-        "status": _upload_status_payload(upload_id, final_meta),
-    }
+            try:
+                # If the server restarted after publication, the atomic output is already complete.
+                if expected > 0 and save_path.is_file() and save_path.stat().st_size == expected:
+                    written = expected
+                else:
+                    progress(0)
+                    written = assemble_upload_parts(parts, save_path, expected, VIDEO_UPLOAD_ASSEMBLY_COPY_BYTES, progress)
+                meta.update(phase="complete", file_id=upload_id, path=str(save_path), assembled_bytes=written,
+                            received_bytes=written, error="")
+                final_meta = _write_upload_meta(upload_id, meta)
+            except OSError:
+                meta.update(phase="failed", error="Finalization was interrupted. Retry to use the saved chunks.")
+                _write_upload_meta(upload_id, meta)
+                raise HTTPException(status_code=500, detail=meta["error"]) from None
+            remove_upload_parts(parts)
+            return _completed_video_upload(upload_id, final_meta)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Upload session not found") from None
 
 
 @router.get("/upload/status")
@@ -2045,18 +2001,7 @@ def get_chunked_upload_status(
     user: Optional[User] = Depends(get_current_user),
 ):
     """Get current status for a chunked upload session."""
-    try:
-        meta = _get_upload_meta(upload_id)
-    except FileNotFoundError:
-        raise HTTPException(status_code=404, detail="Upload session not found")
-    except Exception:
-        _cleanup_upload_session(upload_id)
-        raise HTTPException(status_code=500, detail="Upload session is corrupted")
-
-    if meta.get("user_id") != (user.id if user else None):
-        raise HTTPException(status_code=403, detail="Upload session does not belong to this user")
-
-    return _upload_status_payload(upload_id, meta)
+    return _upload_status_payload(upload_id, _get_upload_meta(upload_id, user))
 
 
 @router.post("/check-channels")

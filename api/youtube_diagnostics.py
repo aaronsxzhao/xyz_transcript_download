@@ -10,27 +10,16 @@ import time
 import uuid
 from datetime import datetime, timezone
 from urllib.parse import urlparse, parse_qs
+from youtube_errors import MESSAGES as FAILURE_MESSAGES, failure_category
 
 DEFAULT_VIDEO = 'https://www.youtube.com/watch?v=BaW_jenozKc'
 MAX_SECONDS = 40
 SAMPLE_BYTES = 65536
 
 MESSAGES = {
+    **FAILURE_MESSAGES,
     'ok': 'Video information and a media sample were downloaded successfully from this server.',
-    'missing_cookie': 'No YouTube cookie is saved. Import a fresh cookies.txt file, then verify again.',
-    'invalid_cookie': 'The saved cookie file could not be loaded. Export a fresh Netscape cookies.txt file and import it again.',
-    'cookie_expired': 'YouTube rejected the saved session. Export fresh cookies from a logged-in browser and import them again.',
-    'sign_in_or_bot_challenge': 'YouTube requires sign-in or a bot check from this server. Refresh the cookies; if it persists, the server network may be restricted.',
-    'rate_limited': 'YouTube is rate-limiting this server. Wait before trying again.',
-    'forbidden': 'YouTube refused this request. Refresh cookies and retry; the server IP or media access token may also be restricted.',
-    'unavailable': 'This video is unavailable to the saved session. Try another video to distinguish a video restriction from a connection problem.',
-    'runtime_missing': 'The server is missing a supported JavaScript runtime or YouTube challenge solver.',
     'timeout': 'Verification exceeded its time limit. Check the server connection and retry later.',
-    'network_error': 'The server could not connect to YouTube. Check DNS, TLS and outbound connectivity.',
-    'no_media': 'Video information was read, but no direct downloadable audio/video format was available.',
-    'invalid_media': 'The media server returned an empty response or an error page instead of media.',
-    'storage_unavailable': 'Saved account credentials could not be read. Retry after account storage recovers.',
-    'extractor_error': 'YouTube extraction failed. Share the diagnostic reference to inspect the server runtime.',
 }
 
 
@@ -50,23 +39,6 @@ def video_url(value):
         return 'https://www.youtube.com/watch?v=' + ident
     except (ValueError, IndexError):
         raise ValueError('Enter a valid HTTPS YouTube video URL (not a channel or playlist).') from None
-
-
-def failure_category(message):
-    value = message.lower()
-    for phrases, category in [
-        (('failed to load cookies', 'cookies file must be netscape'), 'invalid_cookie'),
-        (('cookies are no longer valid', 'cookies have expired', 'cookie has expired'), 'cookie_expired'),
-        (('sign in to confirm', 'sign in to verify', 'not a bot'), 'sign_in_or_bot_challenge'),
-        (('429', 'too many requests'), 'rate_limited'),
-        (('403', 'forbidden'), 'forbidden'),
-        (('video unavailable', 'private video', 'members-only', 'not available in your country'), 'unavailable'),
-        (('no supported javascript', 'challenge solver', 'js runtime'), 'runtime_missing'),
-        (('timed out', 'timeout'), 'timeout'),
-        (('connection', 'name resolution', 'certificate', 'network is unreachable'), 'network_error'),
-    ]:
-        if any(phrase in value for phrase in phrases): return category
-    return 'extractor_error'
 
 
 def verify_saved_cookie(owner, url):

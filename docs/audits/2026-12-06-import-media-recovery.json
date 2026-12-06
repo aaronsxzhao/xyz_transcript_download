@@ -1,0 +1,32 @@
+{
+  "date": "2026-12-06",
+  "base_commit": "ea6b8cef00ec80201f022a7029aef9e9a9ab4aa3",
+  "branch": "codex/import-media-recovery",
+  "scope": ["YouTube cookie errors and import", "original captions", "media preparation", "video and audio upload retries"],
+  "backend": {
+    "command": "python -m pytest tests/ -q",
+    "passed": 2006,
+    "environment": "Python 3.12, yt-dlp 2026.10.26, isolated data directory and local HTTP fixtures",
+    "observations": [
+      "Metadata, one original VTT track and optional video used one extraction. Translated captions did not receive a media request.",
+      "Changing the media owner or quality missed the existing media cache.",
+      "A copy failure left the input parts available. Concurrent finalizations returned one video or episode.",
+      "A stalled optional video transfer did not delay the accepted transcript summary past the optional media deadline."
+    ]
+  },
+  "frontend": {
+    "tests_passed": 567,
+    "production_build": "passed, including the compressed startup budget",
+    "browser": "Chrome 158, local production build with synthetic routes",
+    "widths": [390, 820, 1440],
+    "designs": ["Classic", "Editorial"],
+    "themes": ["light", "dark"],
+    "checks_passed": 12,
+    "observation": "Selecting a new file immediately disabled submission. After a failed upload, retry sent only the missing part and enabled submission after the new file was saved."
+  },
+  "limits": [
+    "Browser upload recovery uses the selected File in the same active session.",
+    "The checks used synthetic media and did not use live platform credentials, production services or paid model calls.",
+    "This record describes local validation."
+  ]
+}

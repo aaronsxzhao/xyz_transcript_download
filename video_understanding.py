@@ -214,6 +214,7 @@ def analyze_grids(
     model: str = "",
     custom_endpoint: bool = False,
     model_options: Optional[dict] = None,
+    check_cancel=lambda: None,
 ) -> str:
     """
     Send grid images to a vision-capable LLM for analysis.
@@ -256,6 +257,7 @@ def analyze_grids(
     ]
 
     for grid_path in grid_paths[:5]:
+        check_cancel()
         b64 = _image_to_base64(grid_path)
         content_parts.append({
             "type": "image_url",
@@ -268,6 +270,7 @@ def analyze_grids(
     try:
         from processing_parallel import model_slot
         with model_slot():
+            check_cancel()
             response = client.chat.completions.create(
                 model=model,
                 messages=[{"role": "user", "content": content_parts}],

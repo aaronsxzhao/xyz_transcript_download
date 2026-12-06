@@ -8,6 +8,7 @@ import { fetchVideoTask, generateVideoNote, uploadVideoFile, getUserModelSetting
 import YouTubeCookieGuide from './YouTubeCookieGuide'
 import PlatformIcon, { PLATFORM_COLORS } from '../PlatformIcon'
 import { useStore } from '../../lib/store'
+import { getAuthGeneration } from '../../lib/auth'
 
 const PLATFORM_LABELS: Record<string, string> = {
   bilibili: 'Bilibili',
@@ -95,6 +96,9 @@ export default function VideoNoteForm({ onTaskCreated, hideTitle, initialUrl = '
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [activeUploadId, setActiveUploadId] = useState<string | null>(null)
+  const [uploading, setUploading] = useState(false)
+  const [retryUpload, setRetryUpload] = useState<{ file: File; generation: number } | null>(null)
+  const uploadInFlight = useRef(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const activeUpload = uploadSessions.find(s => s.id === activeUploadId) || null
   const linkedTask = activeUpload?.taskId
@@ -193,12 +197,17 @@ export default function VideoNoteForm({ onTaskCreated, hideTitle, initialUrl = '
   }
 
   const handleFileUpload = async (file: File) => {
+    if (uploadInFlight.current || submittingRef.current) return
+    uploadInFlight.current = true
+    setUploading(true)
+    const generation = getAuthGeneration()
     setError('')
+    setUrl('')
     setIsLocalFile(true)
-    const fallbackUploadId = `pending-${Date.now()}`
+    const fallbackUploadId = retryUpload?.file === file && activeUploadId ? activeUploadId : `pending-${Date.now()}`
     let sessionId = fallbackUploadId
     setActiveUploadId(fallbackUploadId)
-    upsertUploadSession({
+    if (retryUpload?.file !== file || !activeUploadId) upsertUploadSession({
       id: fallbackUploadId,
       uploadId: fallbackUploadId,
       phase: 'initializing',
@@ -222,9 +231,13 @@ export default function VideoNoteForm({ onTaskCreated, hideTitle, initialUrl = '
         upsertUploadSession({
           id: progress.uploadId,
           ...progress,
+          error: undefined,
         })
       })
+      if (generation !== getAuthGeneration()) return
+      const lastProgress = useStore.getState().uploadSessions.find(session => session.id === sessionId)
       setUrl(result.path)
+      setRetryUpload(null)
       upsertUploadSession({
         id: sessionId,
         uploadId: sessionId,
@@ -233,25 +246,28 @@ export default function VideoNoteForm({ onTaskCreated, hideTitle, initialUrl = '
         uploadedBytes: file.size,
         assembledBytes: file.size,
         totalBytes: file.size,
-        uploadedChunks: activeUpload?.uploadedChunks || 1,
-        totalChunks: activeUpload?.totalChunks || 1,
+        uploadedChunks: lastProgress?.totalChunks || 1,
+        totalChunks: lastProgress?.totalChunks || 1,
         percent: 100,
         statusText: 'Upload complete. File is saved on the server and ready to process.',
         locationLabel: 'Server upload storage',
         path: result.path,
       })
     } catch (e: any) {
+      if (generation !== getAuthGeneration()) return
+      const lastProgress = useStore.getState().uploadSessions.find(session => session.id === sessionId)
+      setRetryUpload({ file, generation })
       upsertUploadSession({
         id: sessionId,
         uploadId: sessionId,
         phase: 'failed',
         filename: file.name,
-        uploadedBytes: 0,
-        assembledBytes: 0,
+        uploadedBytes: lastProgress?.uploadedBytes ?? 0,
+        assembledBytes: lastProgress?.assembledBytes ?? 0,
         totalBytes: file.size,
-        uploadedChunks: 0,
-        totalChunks: 0,
-        percent: 0,
+        uploadedChunks: lastProgress?.uploadedChunks ?? 0,
+        totalChunks: lastProgress?.totalChunks ?? 0,
+        percent: lastProgress?.percent ?? 0,
         statusText: 'Upload failed',
         locationLabel: 'Temporary server upload area',
         error: e?.message || 'Failed to upload local video',
@@ -260,13 +276,16 @@ export default function VideoNoteForm({ onTaskCreated, hideTitle, initialUrl = '
         e?.message ||
         'Failed to upload local video. If you are on the hosted site, very large files may need chunked upload.'
       )
+    } finally {
+      uploadInFlight.current = false
+      setUploading(false)
     }
   }
 
   const submittingRef = useRef(false)
 
   const handleSubmit = async () => {
-    if (!url.trim() || submittingRef.current) return
+    if (!url.trim() || submittingRef.current || uploadInFlight.current) return
     submittingRef.current = true
     setLoading(true)
     setError('')
@@ -402,16 +421,27 @@ export default function VideoNoteForm({ onTaskCreated, hideTitle, initialUrl = '
                   </div>
                 </div>
                 <button
+                  disabled={uploading}
                   onClick={() => {
                     setUrl('')
                     setIsLocalFile(false)
                     setActiveUploadId(null)
+                    setRetryUpload(null)
                     useStore.getState().uploadSessions.map(s => s.id).forEach(id => removeUploadSession(id))
                   }}
                   className="text-xs text-gray-500 hover:text-red-400 transition-colors"
                 >
                   Clear
                 </button>
+                {retryUpload && retryUpload.generation === getAuthGeneration() && !uploading && (
+                  <button
+                    type="button"
+                    className="ui-button"
+                    onClick={() => void handleFileUpload(retryUpload.file)}
+                  >
+                    Retry upload
+                  </button>
+                )}
               </div>
             </div>
           ) : (
@@ -440,6 +470,7 @@ export default function VideoNoteForm({ onTaskCreated, hideTitle, initialUrl = '
           )}
           <button
             onClick={() => fileInputRef.current?.click()}
+            disabled={uploading || loading}
             className="px-3 py-2.5 bg-dark-hover border border-dark-border rounded-lg text-gray-400 hover:text-white transition-colors flex items-center gap-1.5 text-xs whitespace-nowrap"
             title="Upload local video file"
           >
@@ -660,7 +691,7 @@ export default function VideoNoteForm({ onTaskCreated, hideTitle, initialUrl = '
       {/* Submit */}
       <button
         onClick={handleSubmit}
-        disabled={loading || !url.trim()}
+        disabled={loading || uploading || !url.trim()}
         className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-700 disabled:text-gray-500 text-white rounded-lg font-medium text-sm transition-colors"
       >
         {loading ? (
