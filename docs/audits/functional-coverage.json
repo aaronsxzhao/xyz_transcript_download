@@ -1220,6 +1220,12 @@
       "related_pending_prs": [
         271
       ]
+    },
+    {
+      "checked_at": "2026-12-06T22:10:00+08:00",
+      "report": "docs/audits/2026-12-06-import-media-recovery.json",
+      "result": "passed_scoped_local",
+      "scope": "Synthetic local cookie error and import validation, original caption selection, media preparation and interrupted upload recovery"
     }
   ],
   "production_audit_runs": [

@@ -66,3 +66,57 @@ it('still switches a rejected oversized audio request to chunked upload',async()
  await expect(uploadLocalPodcastAudio(new File(['audio'],'one.mp3'))).resolves.toMatchObject({episode:{eid:'saved-once'}})
  expect(fetch.mock.calls.filter(([url])=>url.endsWith('/complete'))).toHaveLength(1)
 })
+
+it.each(['audio', 'video'] as const)('resumes a %s upload using the server’s acknowledged chunks', async kind => {
+ const indices: string[] = []
+ let interrupted = true
+ const fetch = vi.fn(async (url: string, options?: RequestInit) => {
+   if (url.endsWith('/init')) return Response.json({ upload_id: 'original', chunk_size: 5 * 1024 * 1024, total_chunks: 2, recommended_concurrency: 1 })
+   if (url.includes('/status?')) return Response.json({
+     upload_id: 'original', phase: 'uploading', received_chunks: [0], size: 9 * 1024 * 1024,
+     received_bytes: 5 * 1024 * 1024, received_chunks_count: 1, total_chunks: 2, percent: 55,
+   })
+   if (url.endsWith('/chunk')) {
+     const data = options?.body as FormData
+     expect(data.get('upload_id')).toBe('original')
+     const index = String(data.get('index'))
+     indices.push(index)
+     if (index === '1' && interrupted) return new Response('Interrupted', { status: 400 })
+     return Response.json({})
+   }
+   if (url.endsWith('/complete')) return Response.json({ file_id: 'original', episode: { eid: 'original' } })
+   throw new Error('Unexpected upload request')
+ })
+ vi.stubGlobal('fetch', fetch)
+ const file = new File([new Uint8Array(9 * 1024 * 1024)], kind === 'audio' ? 'sample.mp3' : 'sample.mp4')
+ const upload = kind === 'audio' ? uploadLocalPodcastAudio : uploadVideoFile
+ await expect(upload(file)).rejects.toThrow('Interrupted')
+ interrupted = false
+ await expect(upload(file)).resolves.toMatchObject({ file_id: 'original' })
+ expect(indices).toEqual(['0', '1', '1'])
+ expect(fetch.mock.calls.filter(([url]) => url.endsWith('/init'))).toHaveLength(1)
+ expect(fetch.mock.calls.filter(([url]) => url.endsWith('/complete'))).toHaveLength(1)
+})
+
+it('recovers a completed video upload when its confirmation was lost', async () => {
+ let complete = false
+ const fetch = vi.fn(async (url: string) => {
+   if (url.endsWith('/init')) return Response.json({ upload_id: 'only', chunk_size: 9 * 1024 * 1024, total_chunks: 1 })
+   if (url.endsWith('/chunk')) return Response.json({})
+   if (url.endsWith('/complete')) {
+     complete = true
+     throw new TypeError('Failed to fetch')
+   }
+   if (url.includes('/status?')) return Response.json({
+     upload_id: 'only', phase: complete ? 'complete' : 'assembling', file_id: 'only', path: '/data/only.mp4',
+   })
+   throw new Error('Unexpected upload request')
+ })
+ vi.stubGlobal('fetch', fetch)
+ const file = new File([new Uint8Array(9 * 1024 * 1024)], 'sample.mp4')
+ await expect(uploadVideoFile(file)).rejects.toThrow('Failed to fetch')
+ await expect(uploadVideoFile(file)).resolves.toEqual({ file_id: 'only', path: '/data/only.mp4' })
+ for (const suffix of ['/init', '/chunk', '/complete']) {
+   expect(fetch.mock.calls.filter(([url]) => url.endsWith(suffix))).toHaveLength(1)
+ }
+})

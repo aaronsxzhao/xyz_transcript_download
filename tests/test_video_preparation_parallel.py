@@ -18,7 +18,7 @@ def test_visual_preparation_overlaps_transcription_and_joins_before_summary(monk
     monkeypatch.setattr(routes, '_broadcast_from_thread', Mock())
     monkeypatch.setattr('api.user_settings.get_user_settings', lambda owner: {})
     monkeypatch.setattr('api.llm_settings.resolve_llm_settings', lambda *args: {'api_key': 'test', 'base_url': 'https://model.example', 'model': 'test'})
-    monkeypatch.setattr('cookie_manager.get_cookie_manager', lambda owner: Mock(get_cookie=lambda platform: None))
+    monkeypatch.setattr('cookie_manager.get_cookie_manager', lambda owner: Mock(get_cookie=lambda platform, **kwargs: None))
     primary, secondary = Mock(), Mock()
     primary.get_metadata.return_value = SimpleNamespace(title='Title', thumbnail='cover.jpg', duration=120, tags=[], channel='', channel_url='', channel_avatar='', published_at='')
     primary.get_subtitles.return_value = []
@@ -91,3 +91,57 @@ def test_visual_frame_cache_is_scoped_to_source_file(monkeypatch, tmp_path):
     a, b = vision.extract_frames(str(first)), vision.extract_frames(str(second))
     assert a[0][1] != b[0][1]
     assert a[0][1].read_bytes() == b'first' and b[0][1].read_bytes() == b'second'
+
+
+def test_optional_video_deadline_does_not_rejoin_a_stalled_transfer(monkeypatch, tmp_path):
+    from api.routers import video_notes as routes
+    from video_downloader import YoutubeDownloader
+    from video_task_db import VideoTaskDB
+
+    url = 'https://www.youtube.com/watch?v=fixture0001'
+    db = VideoTaskDB(tmp_path / 'video.db')
+    ident = db.create_task({'url': url, 'platform': 'youtube', 'user_id': 'owner'})
+    monkeypatch.setattr('video_task_db.get_video_task_db', lambda: db)
+    monkeypatch.setattr(routes, '_broadcast_from_thread', Mock())
+    monkeypatch.setattr(routes, 'OPTIONAL_VIDEO_SECONDS', .15)
+    monkeypatch.setattr('api.user_settings.get_user_settings', lambda owner: {})
+    monkeypatch.setattr('api.llm_settings.resolve_llm_settings', lambda *args: {
+        'api_key': 'fixture', 'base_url': 'https://model.example', 'model': 'fixture',
+    })
+    monkeypatch.setattr('cookie_manager.get_cookie_manager', lambda _: Mock(get_cookie=lambda *args, **kwargs: ''))
+    primary = YoutubeDownloader()
+    monkeypatch.setattr(primary, 'get_metadata', lambda _: None)
+    monkeypatch.setattr(primary, 'get_subtitles', lambda *_: [
+        {'start': 0, 'end': 10, 'text': 'A complete supported fixture transcript.' * 4},
+    ])
+    monkeypatch.setattr('video_downloader.get_downloader', lambda *args: primary)
+    started, resume_transfer, stopped = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def stalled_video(*args, progress_callback, **kwargs):
+        started.set()
+        resume_transfer.wait(3)
+        try:
+            progress_callback(1, 'Transfer finished')
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(primary, 'download_video', stalled_video)
+
+    def summarize(**kwargs):
+        assert started.is_set()
+        assert not stopped.is_set(), 'The summary waited for the stalled optional transfer'
+        calls.append(kwargs['visual_context'])
+        return '# Complete notes\n\nGrounded content.'
+
+    monkeypatch.setattr('note_summarizer.get_note_summarizer', lambda **kwargs: Mock(generate_note=summarize))
+    try:
+        with bind(Execution('owner', 'fixture', Mock())):
+            routes.process_video_note_sync(ident, url, 'youtube', 'detailed', ['summary', 'screenshot'],
+                                           'medium', '', '', True, 4, 3, 3, 'owner')
+        assert db.get_task(ident, 'owner')['status'] == 'success'
+        assert calls == ['']
+        assert not stopped.is_set()
+    finally:
+        resume_transfer.set()
+    assert stopped.wait(1)

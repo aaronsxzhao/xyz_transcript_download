@@ -129,8 +129,8 @@ class _SupabaseCookieManager:
                 on_conflict="user_id,platform",
             ).execute()
             logger.info(f"Cookie updated for platform: {platform} (Supabase)")
-        except Exception as e:
-            logger.error(f"Supabase set_cookie failed for {platform}: {e}")
+        except Exception:
+            logger.error("Supabase cookie write failed")
             raise
 
     def delete_cookie(self, platform: str) -> bool:
