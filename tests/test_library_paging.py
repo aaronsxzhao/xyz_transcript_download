@@ -2,6 +2,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from postgrest.exceptions import APIError
 from api.auth import User, get_current_user
 from api.routers import library
 
@@ -35,7 +36,11 @@ async def test_source_catalog_skips_large_duplicate_groups_and_is_account_scoped
     reads = []
     def table(_):
         query = Query(rows); reads.append(query); return query
-    monkeypatch.setattr(library, 'get_db', lambda _: SimpleNamespace(use_supabase=True, db=SimpleNamespace(client=SimpleNamespace(table=table))))
+    def missing_projection(*_):
+        raise APIError({'code': 'PGRST202', 'message': 'Projection is not deployed yet'})
+
+    client = SimpleNamespace(table=table, rpc=missing_projection)
+    monkeypatch.setattr(library, 'get_db', lambda _: SimpleNamespace(use_supabase=True, db=SimpleNamespace(client=client)))
     app = FastAPI(); app.include_router(library.router, prefix='/library')
     app.dependency_overrides[get_current_user] = lambda: User('a', '')
     async with AsyncClient(transport=ASGITransport(app), base_url='http://test') as http:
@@ -48,6 +53,34 @@ async def test_source_catalog_skips_large_duplicate_groups_and_is_account_scoped
         podcasts = (await http.get('/library/sources', params={'kind': 'podcast'})).json()
         assert podcasts == {'sources': ['B older podcast'], 'next_cursor': None}
         assert (await http.get('/library/sources', params={'limit': 10000})).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_source_projection_pages_distinct_names(monkeypatch):
+    names = [f'Channel {index:02}' for index in range(44)]
+    calls = []
+
+    def rpc(name, params):
+        calls.append((name, params))
+        values = [name for name in names if name > params['after_source']]
+        return SimpleNamespace(execute=lambda: SimpleNamespace(data=[
+            {'source': value} for value in values[:params['page_size']]
+        ]))
+
+    database = SimpleNamespace(use_supabase=True, db=SimpleNamespace(client=SimpleNamespace(rpc=rpc)))
+    monkeypatch.setattr(library, 'get_db', lambda _: database)
+    app = FastAPI()
+    app.include_router(library.router, prefix='/library')
+    app.dependency_overrides[get_current_user] = lambda: User('owner', '')
+    async with AsyncClient(transport=ASGITransport(app), base_url='http://test') as http:
+        first = (await http.get('/library/sources', params={'kind': 'video'})).json()
+        assert first == {'sources': names[:40], 'next_cursor': names[39]}
+        last = (await http.get('/library/sources', params={'kind': 'video', 'cursor': first['next_cursor']})).json()
+        assert last == {'sources': names[40:], 'next_cursor': None}
+    assert calls == [
+        ('library_source_page', {'owner_id': 'owner', 'source_kind': 'video', 'after_source': '', 'page_size': 41}),
+        ('library_source_page', {'owner_id': 'owner', 'source_kind': 'video', 'after_source': names[39], 'page_size': 41}),
+    ]
 
 
 @pytest.mark.asyncio

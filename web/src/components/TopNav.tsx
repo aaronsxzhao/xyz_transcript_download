@@ -15,7 +15,6 @@ import {
 import { useState, useEffect, useRef } from 'react'
 import { useAuth } from '../contexts/AuthContext'
 import WebsiteUpdate from './WebsiteUpdate'
-import { preloadPage } from '../lib/pages'
 
 const descriptions: Record<string,string> = {'/':'Continue reading and processing tasks','/library':'Search your saved notes','/podcasts':'Discover podcasts and manage subscriptions','/videos':'Discover channels and upload videos','/settings':'Models, accounts and preferences'}
 
@@ -82,9 +81,6 @@ export default function TopNav() {
                 title={descriptions[item.path]}
                 aria-current={isActive ? 'page' : undefined}
                 to={item.path}
-                onPointerEnter={() => preloadPage(item.path)}
-                onFocus={() => preloadPage(item.path)}
-                onTouchStart={() => preloadPage(item.path)}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm transition-colors ${
                   isActive
                     ? 'bg-indigo-600 text-white'
@@ -149,9 +145,6 @@ export default function TopNav() {
                 title={descriptions[item.path]}
                 aria-current={isActive ? 'page' : undefined}
                 to={item.path}
-                onPointerEnter={() => preloadPage(item.path)}
-                onFocus={() => preloadPage(item.path)}
-                onTouchStart={() => preloadPage(item.path)}
                 onClick={() => setMobileOpen(false)}
                 className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors ${
                   isActive

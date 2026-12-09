@@ -212,31 +212,21 @@ export const useStore = create<AppState>((set) => ({
         state.videoTasks.some(task => isActiveVideoTaskStatus(task.status))
       const now = Date.now()
 
-      const mergedById = new Map<string, VideoTask>()
-      for (const serverTask of visibleServerTasks) {
-        const existing = state.videoTasks.find(task => task.id === serverTask.id)
-        mergedById.set(serverTask.id, mergeVideoTaskPair(existing, serverTask))
-      }
+      const remaining = new Map(state.videoTasks.map(task => [task.id, task]))
+      const orderedTasks = visibleServerTasks.map(task => {
+        const merged = mergeVideoTaskPair(remaining.get(task.id), task)
+        remaining.delete(task.id)
+        return merged
+      })
 
       if (hasAnyActiveTasks) {
-        for (const localTask of state.videoTasks) {
-          if (!mergedById.has(localTask.id)) {
-            const localUpdatedAt = Date.parse(localTask.updated_at || localTask.created_at || '') || 0
-            const isFreshLocalOnlyTask =
-              localUpdatedAt > 0 &&
-              now - localUpdatedAt <= LOCAL_VIDEO_TASK_GRACE_MS
-
-            if (isFreshLocalOnlyTask) {
-              mergedById.set(localTask.id, normalizeVideoTask(localTask))
-            }
+        for (const localTask of remaining.values()) {
+          const updatedAt = Date.parse(localTask.updated_at || localTask.created_at || '') || 0
+          if (updatedAt > 0 && now - updatedAt <= LOCAL_VIDEO_TASK_GRACE_MS) {
+            orderedTasks.push(normalizeVideoTask(localTask))
           }
         }
       }
-
-      const orderedTasks = [
-        ...visibleServerTasks.map(task => mergedById.get(task.id) ?? task),
-        ...Array.from(mergedById.values()).filter(task => !visibleServerTasks.some(serverTask => serverTask.id === task.id)),
-      ]
 
       return { videoTasks: orderedTasks }
     }),

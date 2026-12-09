@@ -610,8 +610,14 @@ def get_stats(user: Optional["User"] = Depends(get_current_user)):
     from concurrent.futures import ThreadPoolExecutor
 
     db = get_db(user.id if user else None)
-    video_db = get_video_task_db()
     user_id = user.id if user else None
+    if db.use_supabase and user_id:
+        from api.workspace_reads import read_projection
+        projected = read_projection(db.db.client, 'workspace_dashboard_stats', {'owner_id': user_id})
+        if projected is not None:
+            return projected
+
+    video_db = get_video_task_db()
     with ThreadPoolExecutor(max_workers=3) as pool:
         stats_job = pool.submit(db.get_stats)
         videos_job = pool.submit(video_db.count_tasks, user_id)

@@ -3,6 +3,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Query, HTTPException
 from api.auth import User, get_current_user
 from api.db import get_db
+from api.workspace_reads import read_projection
 from api.bilibili_identity import video_source_url as _video_source_url
 
 router = APIRouter()
@@ -27,6 +28,13 @@ def library_sources(kind: Literal['', 'podcast', 'video', 'article'] = '',
     """
     db = get_db(user.id)
     if db.use_supabase:
+        rows = read_projection(db.db.client, 'library_source_page', {
+            'owner_id': user.id, 'source_kind': kind, 'after_source': cursor, 'page_size': limit + 1,
+        })
+        if rows is not None:
+            names = [row['source'] for row in rows[:limit]]
+            return {'sources': names, 'next_cursor': names[-1] if len(rows) > limit else None}
+
         query = (db.db.client.table('library_items').select('source')
                  .eq('user_id', user.id).eq('status', 'completed')
                  .gt('source', cursor).order('source', desc=False))

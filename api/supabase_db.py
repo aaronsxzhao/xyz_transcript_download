@@ -904,6 +904,11 @@ class SupabaseDatabase:
         """Return one row per channel with total/done counts and latest thumbnail."""
         if not self.client or not user_id:
             return []
+        from api.workspace_reads import read_projection
+        projected = read_projection(self.client, 'workspace_video_channels', {'owner_id': user_id})
+        if projected is not None:
+            return projected
+
         from api.video_channels import aggregate_channels
         cols = "channel,channel_url,channel_avatar,platform,thumbnail,status,updated_at"
         rows = []

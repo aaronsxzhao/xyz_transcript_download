@@ -127,7 +127,12 @@ def test_cloud_channel_stats_reads_every_owner_scoped_page():
     query=MagicMock()
     for name in ('select','eq','order','range'):getattr(query,name).return_value=query
     query.execute.side_effect=[SimpleNamespace(data=[{'channel':None,'platform':'youtube'}]*1000),SimpleNamespace(data=[{'channel':'','platform':'youtube','status':'success'}])]
-    db.client=SimpleNamespace(table=lambda _:query)
+    def missing_projection(*_):
+        from postgrest.exceptions import APIError
+
+        raise APIError({'code': 'PGRST202', 'message': 'Projection is not deployed yet'})
+
+    db.client=SimpleNamespace(table=lambda _:query, rpc=missing_projection)
     groups=db.list_video_channels_with_stats('owner')
     assert groups[0]['total']==1001 and groups[0]['done']==1
     assert query.range.call_args_list[1].args==(1000,1999)

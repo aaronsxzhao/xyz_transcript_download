@@ -85,6 +85,32 @@ async def check(browser, dist, label, output=None):
                     results['screenshots_without_external_js']=True
             await page.close()
         if label.startswith('after'):
+            for path, selector in (
+                ('/viewer/699acfb5de29766da924dee1', 'text=Readable podcast overview.'),
+                ('/videos/local-completed', 'article'),
+            ):
+                page = await context.new_page()
+                requested, release = asyncio.Event(), asyncio.Event()
+
+                async def hold_typography(route):
+                    requested.set()
+                    await release.wait()
+                    await route.continue_()
+
+                await page.route('**/assets/reader-typography-*.css', hold_typography)
+                try:
+                    await page.goto(origin + path, wait_until='commit')
+                    await asyncio.wait_for(requested.wait(), timeout=3)
+                    await page.locator(selector).first.wait_for(timeout=3000)
+                    release.set()
+                    await page.wait_for_function(
+                        "Array.from(document.styleSheets).some(sheet => sheet.href?.includes('/reader-typography-'))",
+                        timeout=3000,
+                    )
+                finally:
+                    release.set()
+                    await page.close()
+            results['readers_open_before_typography'] = True
             page=await context.new_page();before=state['reads'].count('/api/settings');started=time.monotonic()
             await page.goto(origin+'/settings?stream=1',wait_until='commit')
             await page.locator('#startup-shell nav').wait_for(timeout=1500)

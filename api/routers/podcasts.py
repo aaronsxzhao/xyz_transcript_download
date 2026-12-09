@@ -16,6 +16,7 @@ from api.schemas import (
 )
 from api.auth import get_current_user, User
 from api.db import get_db
+from api.workspace_reads import read_projection
 from api.upload_chunks import (
     assemble_upload_parts, expected_chunk_size, publish_upload_part, remove_upload_parts,
     save_upload_chunk, upload_session_lock, validated_upload_parts, write_upload_metadata,
@@ -219,6 +220,11 @@ async def list_podcasts(include_content: int = Query(0, ge=0, le=12), user: Opti
     if include_content:
         content = await run_sync(_podcast_content, db, user.id if user else None, include_content)
         return [PodcastResponse(**p, episode_preview=content['previews'].get(p['pid'])) for p in content['podcasts']]
+
+    if db.use_supabase:
+        rows = await run_sync(read_projection, db.db.client, 'workspace_podcast_catalog', {'owner_id': user.id})
+        if rows is not None:
+            return [PodcastResponse(**row) for row in rows]
 
     podcasts, episode_counts, summarized_counts = await asyncio.gather(
         run_sync(db.get_all_podcasts),
