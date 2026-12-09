@@ -13,7 +13,9 @@ import { ConnectionNoticeContext } from '../lib/connectionRecovery'
 export default function Layout() {
   useTrackReaderOrigin()
   const { user, connectionError, retryConnection } = useAuth()
-  const hasTasks=useStore(s=>s.jobs.length+s.videoTasks.filter(t=>t.status!=="discovered").length+s.uploadSessions.length>0)
+  const hasTasks = useStore(s =>
+    s.jobs.length > 0 || s.uploadSessions.length > 0 || s.videoTasks.some(task => task.status !== 'discovered')
+  )
   const {pathname}=useLocation()
   return (
     <ConnectionNoticeContext.Provider value={!!connectionError}><div className="app-shell flex flex-col bg-dark-bg overflow-hidden">

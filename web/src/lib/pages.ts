@@ -1,5 +1,28 @@
-import {withStyleTimeout} from './styleLoading'
-// Notes remain readable with the core styles if optional rich typography cannot load.
+import readerTypographyUrl from '../reader-typography.css?url'
+
+let readerTypography: HTMLLinkElement | undefined
+
+function loadReader<T>(load: () => Promise<T>) {
+  if (!readerTypography) {
+    const link = document.createElement('link')
+    readerTypography = link
+    link.rel = 'preload'
+    link.as = 'style'
+    link.href = readerTypographyUrl
+    link.onload = () => {
+      link.onload = null
+      link.rel = 'stylesheet'
+    }
+    link.onerror = () => {
+      link.remove()
+      readerTypography = undefined
+    }
+    // A pending stylesheet can block paint in WebKit. Activate it after download.
+    document.head.append(link)
+  }
+  return load()
+}
+
 const pages = {
   summaryExport: () => import('../pages/SummaryExport'),
   resetPassword: () => import('../pages/ResetPassword'),
@@ -7,9 +30,9 @@ const pages = {
   dashboard: () => import('../pages/Dashboard'),
   podcasts: () => import('../pages/Podcasts'),
   episodes: () => import('../pages/Episodes'),
-  viewer: () => Promise.all([withStyleTimeout(import('../reader-typography.css'), 'reader-typography').catch(() => {}), import('../pages/Viewer')]).then(([, page]) => page),
+  viewer: () => loadReader(() => import('../pages/Viewer')),
   videos: () => import('../pages/Videos'),
-  videoViewer: () => Promise.all([withStyleTimeout(import('../reader-typography.css'), 'reader-typography').catch(() => {}), import('../pages/VideoViewer')]).then(([, page]) => page),
+  videoViewer: () => loadReader(() => import('../pages/VideoViewer')),
   settings: () => import('../pages/Settings'),
   login: () => import('../pages/Login'),
 }

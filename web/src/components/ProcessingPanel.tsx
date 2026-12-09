@@ -16,7 +16,10 @@ import { taskVisible } from "../lib/taskPreferences";
 import { taskGroup } from "./TaskStatus";
 import UploadSessionItem from "./UploadSessionItem";
 export default function ProcessingPanel() {
-  const state = useStore();
+  const jobs = useStore(state => state.jobs);
+  const videoTasks = useStore(state => state.videoTasks);
+  const uploadSessions = useStore(state => state.uploadSessions);
+  const wsConnected = useStore(state => state.wsConnected);
   const { pathname, key: locationKey } = useLocation();
   const [open, setOpen] = useState(false);
   // Reveal the destination even when a task link opens the current route again.
@@ -33,8 +36,8 @@ export default function ProcessingPanel() {
   }, []);
   const dialogRef = useDialog(open, () => setOpen(false));
   const rows = [
-    ...state.jobs.map((job) => ({ ...job, kind: "podcast" as const, platform: '', sourceUrl: '', createdAt: '', task_dismissed: undefined as boolean | undefined })),
-    ...state.videoTasks
+    ...jobs.map((job) => ({ ...job, kind: "podcast" as const, platform: '', sourceUrl: '', createdAt: '', task_dismissed: undefined as boolean | undefined })),
+    ...videoTasks
       .filter((t) => t.status !== "discovered")
       .map((t) => ({
         job_id: t.id,
@@ -52,9 +55,8 @@ export default function ProcessingPanel() {
         kind: "video" as const,
       })),
   ].filter(row => taskVisible(row.status, row.kind + ":" + row.job_id, row.task_dismissed));
-  const uploads = state.uploadSessions.filter(
-    (s) => !s.taskId || !state.videoTasks.some((t) => t.id === s.taskId),
-  );
+  const taskIds = new Set(videoTasks.map(task => task.id));
+  const uploads = uploadSessions.filter(session => !session.taskId || !taskIds.has(session.taskId));
   const running =
     rows.filter((r) => taskGroup(r.status) === "Processing").length +
     uploads.filter(
@@ -108,7 +110,7 @@ export default function ProcessingPanel() {
                   <X size={18} />
                 </button>
               </header>
-              {!state.wsConnected && (
+              {!wsConnected && (
                 <p role="status" className="px-4 py-2 text-sm text-amber-200">
                   Live updates reconnecting. Checking progress automatically.
                 </p>
@@ -118,7 +120,7 @@ export default function ProcessingPanel() {
                   <UploadSessionItem
                     key={session.id}
                     session={session}
-                    onDismiss={() => state.removeUploadSession(session.id)}
+                    onDismiss={() => useStore.getState().removeUploadSession(session.id)}
                   />
                 ))}
                 {["Processing", "Queued", "Needs attention", "Finished"].map(
