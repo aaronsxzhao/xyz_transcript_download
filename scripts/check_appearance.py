@@ -181,7 +181,9 @@ async def check(browser, origin, width):
     await entry.click()
     await choose(page, 'editorial', 'light')
     await choose(page, 'classic', 'dark')
-    await page.keyboard.press('Escape')
+    # On WebKit a pointer click on a button need not move keyboard focus.
+    await design_toggle(page).press('Escape')
+    assert await page.locator('.auth-appearance[open]').count() == 0
     assert await entry.evaluate('(e)=>e===document.activeElement')
     assert await page.get_by_label('Email', exact=True).input_value() == 'reader@example.com'
     assert await page.get_by_label('Password', exact=True).input_value() == 'synthetic-password'
