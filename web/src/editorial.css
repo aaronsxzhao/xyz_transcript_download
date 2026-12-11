@@ -165,7 +165,11 @@ html[data-design='editorial'][data-theme='light'] :is(.app-shell,.ui-scope) :is(
 :where(html[data-design='editorial']) .library-card[data-kind='video'] .library-artwork-fallback { background:var(--ui-tint); color:var(--ui-accent); }
 :where(html[data-design='editorial']) .library-card-footer>:last-child { color:var(--ui-accent); }:where(html[data-design='editorial']) .library-card:hover { background:transparent; border-color:var(--ui-accent); }
 :where(html[data-design='editorial']) .task-drawer,:where(html[data-design='editorial']) .task-more>div,:where(html[data-design='editorial']) .task-launcher { background:var(--ui-surface); color:var(--ui-text); border-color:var(--ui-border); }
-:where(html[data-design='editorial']) .podcast-reader .reader-quote { background:var(--ui-surface); border-radius:3px; }:where(html[data-design='editorial']) .podcast-reader .reader-quote summary,:where(html[data-design='editorial']) .podcast-reader .reader-quote blockquote { color:var(--ui-secondary); }:where(html[data-design='editorial']) .podcast-reader .reader-quote blockquote { border-color:var(--ui-accent); }
+/* Beat the lazy reader defaults regardless of stylesheet load order. */
+html[data-design='editorial'] .podcast-reader .reader-quote { background:var(--ui-surface); border-radius:3px; }
+html[data-design='editorial'] .podcast-reader .reader-quote :is(summary,blockquote) { color:var(--ui-secondary); }
+html[data-design='editorial'] .podcast-reader .reader-quote blockquote { border-color:var(--ui-accent); }
+html[data-design='editorial'] .podcast-reader .reader-quote summary:focus-visible { outline-color:var(--ui-accent); }
 /* Native Markdown elements share one type system; no inverted plugin palette. */
 :where(html[data-design='editorial']) .note-prose { color:var(--ui-text); overflow-wrap:anywhere; }
 :where(html[data-design='editorial']) .note-prose :is(h1,h2,h3,h4,h5,h6) { font-family:var(--publication-serif); font-weight:600; line-height:1.6; margin-block:1.5em .7em; }

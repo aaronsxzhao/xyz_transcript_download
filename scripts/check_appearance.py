@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -75,8 +76,14 @@ async def context_for(browser, width, authenticated=True, touch=False):
     return context
 
 
+def design_toggle(page):
+    return page.get_by_role('button', name=re.compile(r'^(Classic|Editorial): switch to '))
+
+
 async def choose(page, design, theme):
-    await page.get_by_role('combobox', name='Interface style').select_option(design)
+    await design_toggle(page).wait_for()
+    if await page.locator('html').get_attribute('data-design') != design:
+        await design_toggle(page).click()
     await page.wait_for_function('(d)=>document.documentElement.dataset.design===d', arg=design)
     if await page.locator('html').get_attribute('data-theme') != theme:
         await page.get_by_role('button', name=f'Switch to {theme} mode').click()
@@ -98,7 +105,7 @@ async def check(browser, origin, width):
     routes = ['/', '/library', '/settings', '/podcasts?platform=xiaoyuzhou', '/podcasts/show/episodes', '/videos', '/videos/bench', '/viewer/bench']
     for path in routes:
         await page.goto(origin + path)
-        await page.get_by_role('combobox', name='Interface style').wait_for()
+        await design_toggle(page).wait_for()
         await page.locator('h1').first.wait_for()
         if path in ['/videos/bench', '/viewer/bench']:
             await page.locator('.reader-body').wait_for()
@@ -143,12 +150,22 @@ async def check(browser, origin, width):
     await page.goto(origin + '/library')
     await choose(page, 'editorial', 'light')
     await page.reload()
-    await page.get_by_role('combobox', name='Interface style').wait_for()
+    await design_toggle(page).wait_for()
     assert await page.locator('html').get_attribute('data-design') == 'editorial'
     assert await page.locator('html').get_attribute('data-theme') == 'light'
+    toggle = design_toggle(page)
+    assert await toggle.inner_text() == 'Editorial'
+    assert await page.locator('.appearance-controls select').count() == 0
+    assert await toggle.get_attribute('aria-haspopup') is None
+    await toggle.focus()
+    await toggle.press('Space')
+    await page.wait_for_function("()=>document.documentElement.dataset.design==='classic' && document.documentElement.dataset.theme==='light'")
+    assert await toggle.inner_text() == 'Classic'
+    await toggle.press('Enter')
+    await page.wait_for_function("()=>document.documentElement.dataset.design==='editorial' && document.documentElement.dataset.theme==='light'")
     other = await context.new_page()
     await other.goto(origin + '/library')
-    await other.get_by_role('combobox', name='Interface style').wait_for()
+    await design_toggle(other).wait_for()
     await choose(page, 'classic', 'dark')
     await other.wait_for_function("()=>document.documentElement.dataset.design==='classic' && document.documentElement.dataset.theme==='dark'")
     assert not errors, errors
@@ -202,20 +219,20 @@ async def check_failure(browser, origin):
         try:
             await page.goto(origin + '/', wait_until='domcontentloaded')
             if mode != 'stalled-startup':
-                await page.get_by_role('combobox', name='Interface style').select_option('editorial')
+                await design_toggle(page).click()
             await asyncio.wait_for(requested.wait(), timeout=12)
             if mode != 'blocked':
                 await page.clock.fast_forward(9000)
             if mode != 'stalled-startup':
                 await page.get_by_role('alert').filter(has_text='Reload to retry').wait_for(timeout=12000)
             else:
-                await page.get_by_role('combobox', name='Interface style').wait_for(timeout=12000)
+                await design_toggle(page).wait_for(timeout=12000)
             assert seen, 'Failure check must intercept the actual stylesheet'
             assert await page.locator('html').get_attribute('data-design') == 'classic'
-            assert await page.get_by_role('combobox', name='Interface style').is_enabled()
+            assert await design_toggle(page).is_enabled()
             # Vite caches CSS preload URLs. A retry must not apply an unstyled
             # skin after the timed-out link was detached; the UI asks to reload.
-            await page.get_by_role('combobox', name='Interface style').select_option('editorial')
+            await design_toggle(page).click()
             await page.get_by_role('alert').filter(has_text='Reload to retry').wait_for()
             assert await page.locator('html').get_attribute('data-design') == 'classic'
         except Exception:

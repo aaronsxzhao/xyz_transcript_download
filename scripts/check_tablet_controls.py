@@ -30,10 +30,10 @@ async def check(browser, origin, width, output):
                 metrics = await page.evaluate('''() => {
                   const box=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,bottom:r.bottom}};
                   const card=document.querySelector('.video-task-content'),nav=document.querySelector('.navigation-toggle');
-                  return {select:box(document.querySelector('.appearance-controls select')),button:box(document.querySelector('.appearance-controls button')),
+                  return {designToggle:box(document.querySelector('.appearance-design-toggle')),button:box(document.querySelector('.appearance-controls button:not(.appearance-design-toggle)')),
                     navTargets:[...document.querySelectorAll('header nav a,header button[aria-label="Sign out"]')].map(box).filter(r=>r.width),
                     radius:getComputedStyle(document.documentElement).getPropertyValue('--ui-radius').trim(),
-                    controls:[...document.querySelectorAll('.appearance-controls select,.appearance-controls button,.video-task-list .collection-actions>.ui-button,.video-task-list .task-more>summary')].map(e=>({radius:getComputedStyle(e).borderTopLeftRadius,border:getComputedStyle(e).borderTopWidth})),
+                    controls:[...document.querySelectorAll('.appearance-controls button,.video-task-list .collection-actions>.ui-button,.video-task-list .task-more>summary')].map(e=>({radius:getComputedStyle(e).borderTopLeftRadius,border:getComputedStyle(e).borderTopWidth})),
                     secondary:[...card.querySelectorAll('.collection-actions>.ui-button:not(.ui-button-primary),.task-more>summary')].map(e=>{const c=getComputedStyle(e);return [c.backgroundColor,c.borderColor,c.fontSize,c.lineHeight]}),
                     artwork:box(card.querySelector('.video-thumbnail')),fit:getComputedStyle(card.querySelector('.video-thumbnail img')).objectFit,
                     menu:box(nav),card:box(card),title:box(card.querySelector('h3')),actions:box(card.querySelector('.collection-actions')),
@@ -45,7 +45,7 @@ async def check(browser, origin, width, output):
                     }).map(e=>e.getAttribute('aria-label')||e.textContent)};
                 }''')
                 assert all(r['width']>=44 and r['height']>=44 for r in metrics['navTargets']), (width,design,theme,'small touch navigation',metrics['navTargets'])
-                assert metrics['select']['height'] == metrics['button']['height'] == 44, (width,design,theme,metrics)
+                assert metrics['designToggle']['height'] == metrics['button']['height'] == 44, (width,design,theme,metrics)
                 if metrics['menu']['width']:
                     assert metrics['menu']['height'] == metrics['button']['height']
                 assert all(c['radius'] == metrics['radius'] and c['border'] == '1px' for c in metrics['controls']), (width,design,theme,'inconsistent controls',metrics)
@@ -91,7 +91,7 @@ async def check(browser, origin, width, output):
         assert await page.locator('.task-more[open]').count() == 0
         assert await more.evaluate('(e)=>e===document.activeElement')
         await more.click()
-        await page.get_by_role('combobox', name='Interface style').focus()
+        await page.locator('.appearance-design-toggle').focus()
         assert await page.locator('.task-more[open]').count() == 0, 'Focus leaving the menu did not dismiss More'
         await page.get_by_role('link',name='Read summary',exact=True).click()
         await page.wait_for_url('**/videos/bench')
