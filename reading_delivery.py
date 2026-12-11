@@ -266,7 +266,7 @@ def accept_edition(engine, edition, title, source, formats, duration, stage_call
         if engine._quality_inventory[0].get('inventory_failed_batches'):
             engine._quality_inventory = build_inventory(engine, lines)
         report['coverage_ledger'] = measure_coverage_round(engine, 'resume', efficient_audit, lines, sections, overview,
-            prepared_inventory=engine._quality_inventory, stage_callback=stage_callback)
+            prepared_inventory=engine._quality_inventory, reuse_unchanged_support=True, stage_callback=stage_callback)
     grounding_repaired = False
     coverage_repaired = False
     late_contradiction_repaired = False
@@ -397,8 +397,9 @@ def accept_edition(engine, edition, title, source, formats, duration, stage_call
                 # Source-local receipts cover every source line. All batches see
                 # the same final draft; no intermediate edits or stale receipts.
                 partitioned_parts = list(batches(lines, 24000))
-                review_parts = ([lines] if getattr(engine,'generation_mode','single')=='single'
-                    else partitioned_parts)
+                whole_source = (getattr(engine, 'generation_mode', 'single') == 'single'
+                                and not report.get('final_source_capacity_fallback'))
+                review_parts = [lines] if whole_source else partitioned_parts
                 frozen_draft = copy.deepcopy(public_draft(sections))
                 known_ids = {p['id'] for s in frozen_draft for p in s['paragraphs']} | {'overview'}
                 from processing_parallel import bounded_map
@@ -526,8 +527,17 @@ def candidate_checkpoint(engine, source, title, options):
 def save_candidate(execution, identity, engine, edition):
     if execution is None: return
     execution.check()
-    execution.store.put_checkpoint(execution.owner, execution.source, 'reading.candidate.v1', identity, {
+    payload = {
         'edition':{key:value for key,value in edition.items() if key!='lines'},
         'report':copy.deepcopy(engine.generation_report),
         'inventory':copy.deepcopy(engine._quality_inventory),
-        'attempt':getattr(engine,'_quality_attempt',0)})
+        'attempt':getattr(engine,'_quality_attempt',0),
+    }
+    support = getattr(engine, '_coverage_support_snapshot', None)
+    if support:
+        from execution_store import CHECKPOINT_MAX_BYTES
+        payload['coverage_support'] = support
+        if len(json.dumps(payload, ensure_ascii=False).encode()) > CHECKPOINT_MAX_BYTES:
+            # A large proof must not displace an otherwise resumable draft.
+            del payload['coverage_support']
+    execution.store.put_checkpoint(execution.owner, execution.source, 'reading.candidate.v1', identity, payload)
