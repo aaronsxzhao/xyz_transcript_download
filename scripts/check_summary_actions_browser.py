@@ -58,7 +58,7 @@ async def main():
       await page.get_by_role('button',name='Delete summary only',exact=True).wait_for()
       assert await page.get_by_role('button',name='Delete '+kind,exact=True).is_visible()
       assert await page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
-      await page.get_by_role('combobox',name='Interface style').focus()
+      await page.locator('.appearance-design-toggle').focus()
       assert not await page.get_by_role('button',name='Delete summary only',exact=True).is_visible()
       await menu.click()
       await menu.press('Escape')

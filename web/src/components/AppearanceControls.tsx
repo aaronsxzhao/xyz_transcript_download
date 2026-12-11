@@ -1,5 +1,4 @@
 import {useOutsideInteraction} from '../lib/outsideInteraction'
-import {ChevronDown} from 'lucide-react'
 import {useLayoutEffect, useRef, useState} from 'react'
 import {setAppearance, useAppearance, type Design} from '../lib/theme'
 
@@ -17,7 +16,7 @@ export default function AppearanceControls({compact = false}: {compact?: boolean
     if (busy) return
     const target = restoreFocus.current
     restoreFocus.current = null
-    // Disabling a native select blurs it. Restore only if the user did not
+    // Disabling a focused control can blur it. Restore only if the user did not
     // deliberately focus another control while the skin was loading.
     if (target?.isConnected && document.activeElement === document.body) target.focus()
   }, [busy])
@@ -28,11 +27,13 @@ export default function AppearanceControls({compact = false}: {compact?: boolean
     catch { setError('Appearance unavailable. Reload to retry.') }
     finally { setBusy(false) }
   }
+  const nextDesign = design === 'classic' ? 'editorial' : 'classic'
+  const currentLabel = design === 'classic' ? 'Classic' : 'Editorial'
+  const nextLabel = design === 'classic' ? 'Editorial' : 'Classic'
   const controls = <div className="appearance-controls" role="group" aria-label="Appearance" aria-busy={busy}>
-    <span className="appearance-select"><select aria-label="Interface style" disabled={busy} value={design} onChange={e => void change(e.target.value as Design, theme)}>
-      <option value="classic">Classic</option>
-      <option value="editorial">A · Editorial</option>
-    </select><ChevronDown aria-hidden="true" size={12} /></span>
+    <button type="button" className="appearance-design-toggle" disabled={busy}
+      aria-label={`${currentLabel}: switch to ${nextLabel}`} title={`Switch to ${nextLabel}`}
+      onClick={() => void change(nextDesign, theme)}>{currentLabel}</button>
     <button type="button" disabled={busy} onClick={() => void change(design, theme === 'dark' ? 'light' : 'dark')}
       aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
       <span aria-hidden="true">{busy ? '…' : theme === 'dark' ? '☀' : '◐'}</span>

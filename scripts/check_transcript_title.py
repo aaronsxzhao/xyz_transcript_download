@@ -65,7 +65,9 @@ def main():
                 page.goto(origin+'/viewer/first')
                 expect(page.get_by_role('heading', level=1)).to_have_text('Long episode title / 保留转写的分集标题 first')
                 expect(page.locator('#podcast-transcript')).to_contain_text('Retained transcript content.')
-                page.get_by_label('Interface style').select_option(design)
+                if page.locator('html').get_attribute('data-design') != design:
+                    page.locator('.appearance-design-toggle').click()
+                expect(page.locator('html')).to_have_attribute('data-design',design)
                 if page.locator('html').get_attribute('data-theme') != color:
                     page.get_by_role('button',name='Switch to '+color+' mode',exact=True).click()
                 expect(page.locator('html')).to_have_attribute('data-theme',color)

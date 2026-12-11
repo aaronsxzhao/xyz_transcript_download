@@ -11,6 +11,10 @@ This records the accepted product direction, not a new redesign. The authored CS
 
 Both support light and dark. Theme switching changes presentation, not content, navigation, drafts or task state. Light is not simply a white background on dark components. Disabled, selected, hover, focus, loading, error and empty states belong to all four appearances.
 
+The header design button shows Classic or Editorial and switches directly to the other design. The separate color button keeps light and dark independent.
+
+Podcast transcript excerpts use the active design palette both folded and expanded, regardless of when the reader stylesheet arrives.
+
 Light-mode reader code blocks use black text (`#111`) on their light surface, including unlabelled fences and syntax tokens. Inline prose code and dark-mode syntax palettes retain their existing styles.
 
 Token sources:
@@ -26,7 +30,7 @@ Use `--ui-bg`, `--ui-surface`, `--ui-hover`, `--ui-border`, `--ui-text`, `--ui-s
 - Podcast episode lists use the same centered workspace width as video channel lists in both designs, including wide desktop screens.
 
 - Preserve Classic's established base layout. A fix for Editorial must not unintentionally alter it.
-- Keep the mobile brand on two lines with compact vertical spacing; protect the theme selector, color toggle and menu touch targets. Do not shrink the title to make a toolbar fit.
+- Keep the mobile brand on two lines with compact vertical spacing; protect the design toggle, color toggle and menu touch targets. Do not shrink the title to make a toolbar fit.
 - Keep the import entry in its current position. Keep statistics visible and reader collection details expanded by default.
 - Responsive fixes may wrap metadata/actions without moving functionality to a different journey. Use `min-width:0`, controlled wrapping and scoped overflow handling; do not hide overflow on the whole page to conceal a broken child.
 - Long CJK titles, long English titles and unbroken text must not collide with source, date or actions. Respect the existing line clamp for the surface; do not impose one global clamp on all headings.
