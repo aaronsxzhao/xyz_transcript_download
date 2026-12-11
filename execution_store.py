@@ -8,6 +8,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+CHECKPOINT_MAX_BYTES = 1_000_000
+
+
 def enabled():
     from config import USE_SUPABASE
     return os.environ.get('PROCESSING_DURABLE_QUEUE','1' if USE_SUPABASE else '0')=='1'
@@ -155,7 +158,7 @@ class Store:
     def put_checkpoint(self,owner,source,stage,key,result):
         try:
             raw=json.dumps(result,ensure_ascii=False)
-            if len(raw.encode())>1000000:return
+            if len(raw.encode()) > CHECKPOINT_MAX_BYTES: return
             if self.cloud:
                 self.client.table('processing_checkpoints').upsert({'user_id':owner,'source_id':source,'stage':stage,'fingerprint':key,'result':result},on_conflict='user_id,source_id,stage,fingerprint').execute()
             else:

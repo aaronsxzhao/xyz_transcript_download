@@ -138,13 +138,21 @@ def _call_editor(client, model, system, payload, timeout, *, output_tokens=None)
         execution = CURRENT.get()
         try:
             request_data = json.loads(payload)
-            phase = request_data.get('phase') or ('draft' if 'mode' in request_data else 'grounding')
+            phase = request_data.get('phase')
+            if not phase:
+                if 'mode' in request_data:
+                    phase = 'draft'
+                else:
+                    phase = 'final_source_review' if request_data.get('delivery_check') else 'grounding'
         except (ValueError, TypeError, AttributeError):
             phase = 'other'
-        if phase not in {'draft','grounding','inventory','match','repair','validate_inventory','repair_grounding','verify_grounding_preservation','repair_obligation_map','adjudicate_grounding'}:
+        if phase not in {'draft', 'grounding', 'final_source_review', 'inventory', 'match', 'repair',
+                         'validate_inventory', 'repair_grounding', 'verify_grounding_preservation',
+                         'repair_obligation_map', 'adjudicate_grounding', 'verify_repair_delta'}:
             phase = 'other'
         started = time.monotonic()
         failed = False
+        http_attempts = 0
         try:
             from json_model_stream import collect_completion, unsupported_stream
             configured=client.with_options(timeout=timeout,max_retries=0)
@@ -152,12 +160,14 @@ def _call_editor(client, model, system, payload, timeout, *, output_tokens=None)
                 response_format={'type':'json_object'},temperature=0,**options)
             streaming=phase in {'draft','repair_obligation_map'} and getattr(client,'_json_stream_disabled',False) is not True
             try:
+                http_attempts += 1
                 response=configured.chat.completions.create(**parameters,**({'stream':True} if streaming else {}))
             except Exception as error:
                 if not streaming or not unsupported_stream(error):raise
                 # Explicit protocol rejection only; never turn an auth, quota,
                 # ordinary400 or valid semantic rejection into another request.
                 client._json_stream_disabled=True
+                http_attempts += 1
                 response=configured.chat.completions.create(**parameters)
                 if execution:
                     with execution.lock:
@@ -175,6 +185,7 @@ def _call_editor(client, model, system, payload, timeout, *, output_tokens=None)
                     metric = execution.metrics.setdefault('model.phase.'+phase, {'seconds':0,'calls':0})
                     metric['seconds'] += round(time.monotonic()-started, 3)
                     metric['calls'] += 1
+                    metric['http_attempts'] = metric.get('http_attempts', 0) + http_attempts
                     if failed: metric['failed_calls'] = metric.get('failed_calls',0)+1
     if not response.choices or response.choices[0].finish_reason not in (None, 'stop'):
         from summary_errors import SummaryOutputError

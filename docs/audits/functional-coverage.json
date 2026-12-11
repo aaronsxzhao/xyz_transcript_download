@@ -1929,6 +1929,13 @@
       "change": "Preserve failed repair batches, avoid final review when source checks irrecoverably failed, and avoid rematching unchanged source meaning when only incidental classification changed.",
       "limitations": "No full-episode production success or real request-reduction claim; exact vs semantic duplicate distinction recorded.",
       "next_step": "Complete authorized full-episode validation in a platform-approved execution path; compare exact provider calls, total time, source support and final coverage."
+    },
+    {
+      "id": "2026-12-11-shared-summary-throughput",
+      "scope": "Video and podcast inventory, coverage matching, grounding and retry",
+      "result": "Production timings read-only. Targeted changes verified with synthetic controls.",
+      "report": "docs/audits/2026-12-11-summary-throughput.json",
+      "limitations": "Fixed-provider episode-level speed, semantic accuracy and completion on the candidate revision were not measured."
     }
   ],
   "user_authorization_updates": [

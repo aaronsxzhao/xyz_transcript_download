@@ -618,7 +618,8 @@ def call_json(engine, system, payload, timeout):
             raise
         if isinstance(error, json.JSONDecodeError):
             raise SummaryOutputError('invalid') from None
-        if getattr(error, 'code', None) in {'context_length_exceeded', 'max_context_length_exceeded', 'context_window_exceeded'}:
+        from model_execution import model_context_capacity_failure
+        if model_context_capacity_failure(error):
             raise SummaryOutputError('capacity') from None
         raise ReadingProviderError(error) from None
 
@@ -666,6 +667,9 @@ def generate(engine, source, title, *, formats=(), style='detailed', extras='',
             edition = {**saved['edition'], 'lines':lines}
             engine.generation_report.update(saved['report'])
             engine._quality_inventory = saved['inventory']
+            support = saved.get('coverage_support')
+            if isinstance(support, dict):
+                engine._coverage_support_snapshot = support
             engine._quality_attempt = saved['attempt'] + 1
             with execution.lock: execution.hits += 1
             if engine.generation_report.get('delivery',{}).get('status')=='accepted':

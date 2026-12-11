@@ -459,7 +459,7 @@ def _audit(engine, lines, sections, overview='', progress=None, stage_callback=N
     recheck discards proposed prose; no rewrite loop or hidden generation mode.
     """
     from transcript_reading import source_work_batches as batches, serialize, public_draft, validate_sections
-    from model_execution import terminal_provider_failure, retryable_model_failure
+    from model_execution import terminal_provider_failure, retryable_model_failure, model_context_capacity_failure
     from reading_progress import stage
     report={'version':VERSION, 'status':'unverified', 'semantic_proof':False,
             'inventory_batches':0, 'failed_batches':0, 'items':[], 'repairs_accepted':0,
@@ -467,7 +467,8 @@ def _audit(engine, lines, sections, overview='', progress=None, stage_callback=N
             'inventory_failed_batches':0, 'terminal_provider_failure':False,
             'corrected_inventory_items':[], 'inventory_validation_failed_batches':0,
             'inventory_transport_retries':0, 'inventory_recovered_batches':0,
-            'inventory_split_retries':0, 'inventory_failures':[], 'repair_rejection_reasons':{}}
+            'inventory_split_retries':0, 'inventory_capacity_splits':0,
+            'inventory_failures':[], 'repair_rejection_reasons':{}}
     if not inventory_only and inventory is None:
         if prepared_inventory is None:
             prepared_inventory = build_inventory(engine, lines, progress, stage_callback)
@@ -535,6 +536,12 @@ def _audit(engine, lines, sections, overview='', progress=None, stage_callback=N
                     if any(lines[i].id not in allowed for i in range(index[span['start']],index[span['end']]+1)):
                         raise ValueError('Inventory evidence crosses unavailable source')
         return accepted
+    def neighboring_lines(owned):
+        owned_indices = {index[line.id] for line in owned}
+        nearby = {i for position in owned_indices
+                  for i in range(max(0, position - 5), min(len(lines), position + 6))} - owned_indices
+        return [lines[i] for i in sorted(nearby)]
+
     parts=[] if supplied_inventory or inventory_parts is not None else list(batches(lines,SOURCE_LIMIT))
     offset=0
     work = inventory_parts if inventory_parts is not None else [(number, sum(len(p) for p in parts[:number]), part) for number,part in enumerate(parts)]
@@ -544,9 +551,7 @@ def _audit(engine, lines, sections, overview='', progress=None, stage_callback=N
         payload={'phase':'inventory','primary_source':serialize(part),
                  'boundary_context':serialize(lines[max(0,offset-5):offset]+lines[offset+len(part):offset+len(part)+5])}
         if inventory_context is not None:
-            owned_indices={index[line.id] for line in part}
-            nearby={i for position in owned_indices for i in range(max(0,position-5),min(len(lines),position+6))}-owned_indices
-            payload['boundary_context']=serialize([lines[i] for i in sorted(nearby)])
+            payload['boundary_context'] = serialize(neighboring_lines(part))
             if isinstance(inventory_context,dict):
                 payload['known_source_obligations']=inventory_context['local']
                 payload['other_known_source_statements']=inventory_context['other']
@@ -563,18 +568,20 @@ def _audit(engine, lines, sections, overview='', progress=None, stage_callback=N
                 # or cascade another pair of schema-validation attempts.
                 from summary_errors import SummaryOutputError
                 schema_failure = isinstance(error, ValueError) or (isinstance(error, SummaryOutputError) and error.code in {'invalid','empty'})
-                if schema_failure and len(part) > 1:
+                capacity_failure = model_context_capacity_failure(error)
+                if (schema_failure or capacity_failure) and len(part) > 1:
                     # Missing inventories have no item IDs to recover later.
                     # Bound recovery to two smaller requests, without repeating
                     # successful source batches or weakening source validation.
                     report['inventory_split_retries']+=1
+                    report['inventory_capacity_splits']+=int(capacity_failure)
                     middle=len(part)//2
                     recovered=[]
                     for subpart in (part[:middle],part[middle:]):
                         if progress:progress()
                         report['requests']+=1
                         subpayload={**payload,'primary_source':serialize(subpart),
-                            'boundary_context':serialize(part[max(0,middle-5):middle+5]),
+                            'boundary_context':serialize(neighboring_lines(subpart)),
                             'validation_feedback':'Check every supplied source line; use only its IDs. Return checked_source_ranges and substantive items, not commentary about excerpt boundaries.'}
                         result=request(engine,inventory_system+language,subpayload,lambda value:checked_inventory(value,subpart))
                         recovered.extend(checked_inventory(result,subpart))
@@ -767,8 +774,12 @@ def _audit(engine, lines, sections, overview='', progress=None, stage_callback=N
                 # to partial cannot remove existing support. Keep its previous
                 # receipt instead of rejecting every independently valid repair.
                 # Contradiction or a grounding failure still vetoes the batch.
-                regression=any(by_id[row['item_id']]['status']=='covered' and
-                               (row['status']=='contradicted' or not row['grounded']) for row in rechecked)
+                def grounding_regression(row):
+                    previous = by_id[row['item_id']]['status']
+                    return ((row['status'] == 'contradicted' and previous != 'contradicted')
+                            or (previous == 'covered' and not row['grounded']))
+
+                regression = any(grounding_regression(row) for row in rechecked)
                 if regression and proposed:
                     # One bad addition must not discard unrelated valid prose.
                     # Independently check every proposal, remove rejected ones,
@@ -783,8 +794,7 @@ def _audit(engine, lines, sections, overview='', progress=None, stage_callback=N
                             kept=[p for p in section['paragraphs'] if p['id'] in retained]
                             if kept:candidate.append({**section,'paragraphs':kept})
                         rechecked=match(candidate,[pid for pid in proposed if pid in retained])
-                        regression=any(by_id[row['item_id']]['status']=='covered' and
-                            (row['status']=='contradicted' or not row['grounded']) for row in rechecked)
+                        regression = any(grounding_regression(row) for row in rechecked)
                 accepted=set()
                 if not regression:
                     for pid in proposed:
@@ -818,8 +828,14 @@ def _audit(engine, lines, sections, overview='', progress=None, stage_callback=N
                     used={s['paragraph_id'] for s in row['support']} & set(proposed)
                     if row['status']=='covered' and row['grounded'] and row['duplicate'] and used and used<=accepted:
                         row.update(duplicate=False,context_overlap=True)
-                rows=[row if good(row) and not ({s['paragraph_id'] for s in row['support']} & (set(proposed)-accepted))
-                      else by_id[row['item_id']] for row in rechecked]
+                # An addition cannot retract a contradiction in existing prose.
+                # Keep that finding for the bounded source correction.
+                rejected = proposed_set - accepted
+                rows = [
+                    row if by_id[row['item_id']]['status'] != 'contradicted' and good(row)
+                    and not ({entry['paragraph_id'] for entry in row['support']} & rejected)
+                    else by_id[row['item_id']] for row in rechecked
+                ]
         except Exception as error:
             terminal=fail(error)
             if terminal:
@@ -881,6 +897,17 @@ def _support_bindings(sections, overview):
     return result
 
 
+def _positive_support(row, ident):
+    if (not isinstance(row, dict) or row.get('item_id') != ident or row.get('status') != 'covered'
+            or row.get('grounded') is not True or row.get('duplicate') is not False):
+        return ()
+    support = row.get('support')
+    if not isinstance(support, list) or any(
+            not isinstance(entry, dict) or not isinstance(entry.get('paragraph_id'), str) for entry in support):
+        return ()
+    return tuple(entry['paragraph_id'] for entry in support)
+
+
 def efficient_audit(engine, lines, sections, overview='', progress=None, stage_callback=None,
                     *, prepared_inventory=None, allow_repairs=True, reuse_unchanged_support=False):
     """Match an immutable draft in parallel, then repair only unresolved items.
@@ -904,36 +931,35 @@ def efficient_audit(engine, lines, sections, overview='', progress=None, stage_c
         'model_options':getattr(engine,'model_options',{}), 'version':VERSION})
     previous=getattr(engine,'_coverage_support_snapshot',None)
     reusable={}
-    if reuse_unchanged_support and previous and previous['context']==context:
-        for item in inventory:
-            receipt=previous['receipts'].get(item['id'])
-            if not receipt or receipt['item']!=fingerprint(item):continue
-            refs={entry['paragraph_id'] for entry in receipt['row']['support']}
-            if refs and all(support_bindings.get(pid)==previous['support'].get(pid)
-                            and pid in support_bindings for pid in refs):
-                reusable[item['id']]=copy.deepcopy(receipt['row'])
-    report['reused_covered_receipts']=len(reusable)
+    if reuse_unchanged_support and previous and previous.get('context') == context:
+        prior_receipts, prior_support = previous.get('receipts'), previous.get('support')
+        if isinstance(prior_receipts, dict) and isinstance(prior_support, dict):
+            for item in inventory:
+                ident = item['id']
+                receipt = prior_receipts.get(ident)
+                if not isinstance(receipt, dict) or receipt.get('item') != fingerprint(item):
+                    continue
+                row = receipt.get('row')
+                refs = _positive_support(row, ident)
+                if refs and all(pid in support_bindings and support_bindings[pid] == prior_support.get(pid)
+                                for pid in refs):
+                    reusable[ident] = copy.deepcopy(row)
+    report['reused_covered_receipts'] = len(reusable)
     from reading_progress import stage
-    stage(stage_callback, 'coverage', 0, len(inventory))
-    chunks = [inventory[i:i+ITEM_LIMIT] for i in range(0, len(inventory), ITEM_LIMIT)]
-    checked = set()
+    checked = set(reusable)
+    stage(stage_callback, 'coverage', len(checked), len(inventory))
+    # Fill batches with the items that still need matching. Keeping the old
+    # batch boundaries would send many almost-empty requests after a repair.
+    unmatched = [item for item in inventory if item['id'] not in reusable]
+    chunks = [unmatched[i:i+ITEM_LIMIT] for i in range(0, len(unmatched), ITEM_LIMIT)]
     def matched_batch(index, result):
         checked.update(item['id'] for item in result[0]['items'] if item['status'] != 'unverified')
         stage(stage_callback, 'coverage', len(checked), len(inventory))
     def match_chunk(chunk):
-        local,corrected=_audit(engine,lines,snapshot,overview,
-            inventory=[item for item in chunk if item['id'] not in reusable],matching_only=True)
-        for item in chunk:
-            row=reusable.get(item['id'])
-            if row:
-                local.setdefault('matching_rows',{})[item['id']]=row
-                local['items'].append({'id':item['id'],'kind':item['kind'],
-                    'source_ranges':item['source_ranges'],'status':'covered',
-                    'paragraph_ids':[entry['paragraph_id'] for entry in row['support']]})
-        return local, corrected
+        return _audit(engine, lines, snapshot, overview, inventory=chunk, matching_only=True)
     results = bounded_map(match_chunk, chunks, workers=2,
         stop_when=lambda result: result[0]['terminal_provider_failure'], on_complete=matched_batch)
-    receipts = {}
+    receipts = dict(reusable)
     def add_counters(local):
         for key in ('requests', 'repairs_accepted', 'repairs_rejected', 'validation_retries', 'inventory_receipts_reused', 'repair_transport_retries',
                     'inventory_validation_failed_batches','empty_repair_rechecks_avoided','regression_pruning_attempts','existing_redundancy_flags',
@@ -948,7 +974,11 @@ def efficient_audit(engine, lines, sections, overview='', progress=None, stage_c
             reasons = report.setdefault('repair_rejection_reasons', {})
             reasons[reason] = reasons.get(reason, 0) + count
         report['corrected_inventory_items'].extend(local.get('corrected_inventory_items', []))
-    lookup = {}
+    lookup = {
+        item['id']: {'id':item['id'], 'kind':item['kind'], 'source_ranges':item['source_ranges'],
+                     'status':'covered', 'paragraph_ids':list(_positive_support(reusable[item['id']], item['id']))}
+        for item in inventory if item['id'] in reusable
+    }
     for local, corrected in results:
         changed = {item['id']:item for item in corrected}
         inventory = [changed.get(item['id'], item) for item in inventory]
@@ -1010,14 +1040,26 @@ def efficient_audit(engine, lines, sections, overview='', progress=None, stage_c
     # Every prose mutation still requires the independent whole-draft source
     # review in accept_edition, including contradictions outside these supports.
     engine._coverage_support_snapshot = None
-    if not any(report.get(key) for key in ('failed_batches','inventory_failed_batches',
-            'inventory_validation_failed_batches','ignored_boundary_items','terminal_provider_failure')):
-        current_support=_support_bindings(sections,overview)
-        engine._coverage_support_snapshot={'context':context,'support':current_support,
-            'receipts':{item['id']:{'item':fingerprint(item),'row':copy.deepcopy(receipts[item['id']])}
-                for item in inventory if item['id'] in receipts and receipts[item['id']]['status']=='covered'
-                and receipts[item['id']]['grounded'] and not receipts[item['id']]['duplicate']
-                and receipts[item['id']]['support']}}
+    if not any(report.get(key) for key in ('inventory_failed_batches', 'inventory_validation_failed_batches',
+            'ignored_boundary_items', 'terminal_provider_failure')):
+        # A failed matching batch blocks this delivery. It does not invalidate
+        # a different item's positive evidence on the same immutable support.
+        current_support = _support_bindings(sections, overview)
+        positive = {}
+        for item in inventory:
+            ident = item['id']
+            if states.get(ident) != 'covered':
+                continue
+            refs = _positive_support(receipts.get(ident), ident)
+            if not refs or any(pid not in current_support for pid in refs):
+                continue
+            positive[ident] = {'item': fingerprint(item), 'row': {
+                'item_id': ident, 'status': 'covered', 'grounded': True, 'duplicate': False,
+                'support': [{'paragraph_id': pid} for pid in refs],
+            }}
+        if positive:
+            engine._coverage_support_snapshot = {'context': context,
+                'support': current_support, 'receipts': positive}
     return report
 
 

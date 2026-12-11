@@ -12,6 +12,16 @@ def terminal_provider_failure(error):
             or getattr(error, 'code', None) in ('insufficient_quota', 'billing_hard_limit_reached'))
 
 
+def model_context_capacity_failure(error):
+    """Recognize an explicit context rejection without matching provider text."""
+    from summary_errors import SummaryOutputError
+    if isinstance(error, SummaryOutputError):
+        return error.code == 'capacity'
+    return getattr(error, 'code', None) in {
+        'context_length_exceeded', 'max_context_length_exceeded', 'context_window_exceeded',
+    }
+
+
 def retryable_model_failure(error):
     """Retry transient transport/provider failures, not unchanged bad requests."""
     from openai import APIConnectionError, APIStatusError
