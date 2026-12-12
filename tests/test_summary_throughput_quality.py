@@ -114,8 +114,19 @@ def covered(item_id, paragraph_id):
             "support": [{"paragraph_id": paragraph_id}]}
 
 
-def test_durable_retry_rechecks_only_failed_matches_and_still_runs_source_review():
-    source, lines, sections, inventory = passage_fixture(208)
+def interruption_cases():
+    for count in (1, 15, 16, 17, 31, 32, 33, 137, 151, 189, 208, 209):
+        groups = range((count + 15) // 16)
+        for group in groups:
+            yield count, {group}, []
+        yield count, set(groups[::2]), list(range(0, count, 11))
+        yield count, set(groups), []
+
+
+@pytest.mark.parametrize("count,interrupted,modified", list(interruption_cases()))
+def test_durable_retry_rechecks_only_failed_matches_and_still_runs_source_review(count, interrupted, modified):
+    source, lines, sections, inventory = passage_fixture(count)
+    needed = {i for i in range(count) if i // 16 in interrupted}
     store = Store()
     execution = Execution("owner", "source", store)
     owner = SimpleNamespace(quality_coverage_threshold=.9, model="fixture",
@@ -128,7 +139,7 @@ def test_durable_retry_rechecks_only_failed_matches_and_still_runs_source_review
         assert query["phase"] == "match"
         ids = [item["id"] for item in query["items"]]
         calls.append(ids)
-        if "C192" in ids and not recovering:
+        if not recovering and any(int(ident[1:]) in needed for ident in ids):
             raise TimeoutError()
         return {"matches": [covered(item_id, "P" + item_id[1:]) for item_id in ids]}
 
@@ -141,13 +152,16 @@ def test_durable_retry_rechecks_only_failed_matches_and_still_runs_source_review
     with bind(execution), patch("coverage_ledger.request", side_effect=match):
         initial = efficient_audit(owner, lines, sections, prepared_inventory=inventory, allow_repairs=False)
         assert not coverage_acceptable(initial)
-        assert initial["covered_items"] == 192
+        assert initial["covered_items"] == count - len(needed)
         owner.generation_report.update(coverage_ledger=initial, verification={}, provenance={"screenshots": []},
                                        delivery={"status": "blocked", "reason": "coverage"})
         _, key, _ = candidate_checkpoint(owner, source, "Title", {
             "formats": (), "style": "detailed", "extras": "", "visual_context": "", "tags": (),
             "duration": 0, "mode": "single",
         })
+        for i in modified:
+            sections[i]["paragraphs"][0]["text"] += " Revised."
+        needed.update(modified)
         save_candidate(execution, key, owner, {"sections": sections, "overview": ""})
         calls.clear()
         recovering = True
@@ -156,8 +170,12 @@ def test_durable_retry_rechecks_only_failed_matches_and_still_runs_source_review
             result = generate(resumed, source, "Title")
 
     assert reviewed == [line.id for line in lines]
-    assert calls == [[f"C{i}" for i in range(192, 208)]]
-    assert resumed.generation_report["coverage_ledger"]["reused_covered_receipts"] == 192
+    assert len(calls) == (len(needed) + 15) // 16
+    assert all(0 < len(group) <= 16 for group in calls)
+    assert sorted(int(ident[1:]) for group in calls for ident in group) == sorted(needed)
+    assert resumed.generation_report["coverage_ledger"]["reused_covered_receipts"] == count - len(needed)
+    if count == 208 and interrupted == {12}:
+        assert calls == [[f"C{i}" for i in range(192, 208)]]
     assert resumed.generation_report["delivery"]["coverage_ratio"] == 1
     assert result["markdown"]
 

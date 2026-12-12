@@ -231,7 +231,7 @@ class TestRefreshPodcast:
         create_test_podcast()
         
         with patch("xyz_client.get_client") as mock_client:
-            mock_client.return_value.get_episodes_from_page.return_value = []
+            mock_client.return_value.scan_episode_page.return_value = ([], 0)
             mock_client.return_value.get_podcast.return_value = MagicMock(
                 cover_url="https://example.com/new-cover.jpg"
             )

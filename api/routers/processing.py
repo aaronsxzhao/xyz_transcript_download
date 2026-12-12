@@ -639,8 +639,8 @@ def process_episode_sync(job_id: str, episode_url: str, transcribe_only: bool = 
                     saved_page = False
                     if is_new_subscription:
                         try:
-                            page = client.get_episodes_from_page(pid, limit=50)
-                            db_interface.add_feed_episodes(podcast.id, pid, [*page, episode], new_subscription=True)
+                            page = client.get_episodes_from_page(pid, limit=50, selected=episode)
+                            db_interface.add_feed_episodes(podcast.id, pid, [*page, episode], prechecked=True)
                             saved_page = True
                         except Exception as e:
                             logger.warning(f"Could not import podcast page: {type(e).__name__}")

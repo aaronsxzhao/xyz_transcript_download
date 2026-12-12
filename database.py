@@ -348,6 +348,13 @@ class Database:
             except sqlite3.IntegrityError:
                 return None
 
+    def saved_feed_ids(self, eids):
+        if not eids:
+            return set()
+        with self._get_connection() as conn:
+            rows = conn.execute("SELECT eid FROM episodes WHERE eid IN (" + ','.join('?' for _ in eids) + ")", eids)
+            return {row['eid'] for row in rows}
+
     def insert_feed_rows(self, rows):
         """Commit one feed as a unit. Ignore only exact episode conflicts."""
         added = set()

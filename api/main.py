@@ -92,11 +92,14 @@ async def _scan_podcasts_for_new_episodes(db, inter_podcast_delay: Optional[floa
                     continue
                 episodes = await asyncio.to_thread(get_episodes_from_feed, podcast.feed_url, podcast.pid, 50, strict=True)
             elif platform == 'xiaoyuzhou':
-                episodes = await asyncio.to_thread(get_client().get_episodes_from_page, podcast.pid, limit=50, strict=True)
+                episodes, _ = await asyncio.to_thread(
+                    get_client().scan_episode_page, podcast.pid, limit=50, existing_ids=db.saved_feed_ids)
             else:
                 continue
 
-            added = await asyncio.to_thread(db.add_feed_episodes, podcast.id, podcast.pid, episodes) if episodes else []
+            added = await asyncio.to_thread(
+                db.add_feed_episodes, podcast.id, podcast.pid, episodes,
+                prechecked=platform == 'xiaoyuzhou') if episodes else []
             new_count = len(added)
             new_episodes_list.extend({
                 "eid": ep.eid, "title": ep.title, "podcast_title": podcast.title, "podcast_pid": podcast.pid,
@@ -194,6 +197,15 @@ async def cleanup_generated_media_loop():
             await asyncio.sleep(300)
 
 
+async def _startup_reads(cloud):
+    """Warm public signing keys while loading saved jobs. Both finish before admission."""
+    from api.job_persistence import restore_jobs
+    if not cloud:
+        return await asyncio.to_thread(restore_jobs), None
+    from api.auth import _get_cached_jwks
+    return await asyncio.gather(asyncio.to_thread(restore_jobs), asyncio.to_thread(_get_cached_jwks))
+
+
 @app.on_event("startup")
 async def startup_event():
     """Capture the main event loop on startup for thread-safe broadcasting."""
@@ -202,9 +214,10 @@ async def startup_event():
     
     loop = asyncio.get_running_loop()
     processing.set_main_loop(loop)
-    from api.job_persistence import restore_jobs, reconcile_video_jobs, save_job
+    from api.job_persistence import reconcile_video_jobs, save_job
     from api.schemas import ProcessingStatus
-    for saved in await asyncio.to_thread(restore_jobs):
+    saved_jobs, jwks = await _startup_reads(USE_SUPABASE)
+    for saved in saved_jobs:
         job = ProcessingStatus(**saved)
         if not __import__('execution_store').enabled() and job.status not in {'completed', 'failed', 'cancelled'}:
             job.status = 'failed'
@@ -221,17 +234,11 @@ async def startup_event():
     
     # Log auth configuration
     if USE_SUPABASE:
-        from api.auth import _get_jwks_url, _get_cached_jwks
-        jwks_url = _get_jwks_url()
-        logger.info(f"[Auth] Supabase mode enabled")
-        logger.info(f"[Auth] JWKS URL: {jwks_url}")
+        logger.info("[Auth] Supabase mode enabled")
         if SUPABASE_JWT_SECRET:
             logger.info(f"[Auth] Legacy JWT secret: configured (length={len(SUPABASE_JWT_SECRET)})")
         else:
             logger.info("[Auth] Legacy JWT secret: not configured")
-        # Pre-fetch JWKS for faster first request
-        logger.info("[Auth] Pre-fetching JWKS keys...")
-        jwks = await asyncio.to_thread(_get_cached_jwks)
         if jwks:
             logger.info(f"[Auth] JWKS keys cached ({len(jwks.get('keys', []))} keys)")
         else:

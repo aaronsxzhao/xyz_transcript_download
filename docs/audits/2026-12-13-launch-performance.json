@@ -63,17 +63,53 @@
       "reused_covered": 192,
       "median_ms": 115.3
     },
-    "database": "Expected from code and SDK mocks. 50 new episodes including the selected entry go from 101 per-episode operations to one owner-scoped insert. 500 tasks with existing work in one account use 5 hint reads instead of 500 lookups. Missing hints and retry candidates still require individual checks."
+    "database": "Expected from code and SDK mocks. 50 new episodes including the selected entry go from 101 per-episode operations to one owner-scoped insert. 500 tasks with existing work in one account use 5 hint reads instead of 500 lookups. Missing hints and retry candidates still require individual checks.",
+    "refresh": {
+      "base": "e0f0946e after batch DB writes, before skipping stored details",
+      "fixture": "4 runs per revision. 50 synthetic episode links. 4ms artificial wait per detail. Same mock account, no external traffic. This isolates prefiltering, not production speed.",
+      "saved": [
+        50,
+        48,
+        0
+      ],
+      "base_detail_calls": [
+        50,
+        50,
+        50
+      ],
+      "candidate_detail_calls": [
+        0,
+        2,
+        50
+      ],
+      "base_median_ms": [
+        301.58,
+        296.64,
+        302.39
+      ],
+      "candidate_median_ms": [
+        3.47,
+        17.02,
+        304.66
+      ],
+      "newly_saved_both": [
+        0,
+        2,
+        50
+      ]
+    },
+    "worker": "Local Chrome and WebKit. Four unchanged reloads after installation, public compressed shell bytes per browser after the initial 200. Baseline 807676, candidate 0 with four conditional 304s. Only public cache entries, offline API read rejected."
   },
   "counterexamples": [
     "An unchecked obligation among nine supported ones used to pass the ratio. Empty and all-context inventories could also pass. Recompute from unique material entries, block failed checks and contradictions and require complete accepted checkpoint IDs.",
     "At 123003 and 123004 microseconds the millisecond timestamp tie let an old pending event overwrite success. All 120 orders of five distinct events now converge on the newest state.",
     "A permanently active first page of 500 videos could hide the next one. Recovery now advances a cursor and cycles back. The property covers 1001 tasks.",
     "Repeated library cursors could be returned to Load more and invalid limits could defeat the read cap. Terminate loops and normalize invalid saved parameters.",
-    "A body stylesheet initially overrode the Editorial skin during development. Restore head order before importing the program."
+    "A body stylesheet initially overrode the Editorial skin during development. Restore head order before importing the program.",
+    "An unchanged 50-episode subscription still loaded 50 source detail pages before deduplication. Check saved IDs first, still count known entries toward the same page limit, and reuse the selected episode on initial subscription."
   ],
   "release_checks": {
-    "local": "2053 backend tests plus 7 separate loopback fixtures. 575 frontend tests. Vite production assets 196.9 KiB of 197.75 KiB budget.",
+    "local": "2153 backend tests plus 7 separate loopback fixtures. 575 frontend tests. Vite production assets 196.9 KiB of 197.75 KiB budget.",
     "browsers": "Sandboxed local Chrome and WebKit document startup, optional module failure, fonts, Classic and Editorial in light/dark at 390, 820 and 1440 with reload. Chrome network resilience, rollback and page loading. Inspected local 390px Classic dark dashboard and busy screenshots. No physical device test.",
     "proofs": "python scripts/prove_processing_invariants.py with z3-solver 5.5.0.0. Nine negated predicates unsatisfiable under stated assumptions. Only the count comparison calls application code directly. These models do not certify source semantics, network behavior or the full program.",
     "properties": [
@@ -116,7 +152,8 @@
       "keyword_matches_without_explicit_link": 263
     },
     "history_limits": "python scripts/audit_regression_history.py 9a0802e0 --unlinked. Keyword matches include non-bugs and miss some fixes. PR links trace related properties, not exhaustive conversion. Legacy integration and browser tests retained.",
-    "ci_and_deploy": "Record Continuous Testing and Deploy to Oracle Cloud results against the exact revisions in the associated PR. Local checks do not establish deployment or live model quality."
+    "ci_and_deploy": "Record Continuous Testing and Deploy to Oracle Cloud results against the exact revisions in the associated PR. Local checks do not establish deployment or live model quality.",
+    "generated": "94 synthetic restart scenarios across 12 inventory sizes, 13010 independent source-line checks. Additional local Hypothesis stress run over 2510 inputs for Unicode, thresholds, gzip, timezone comparisons and shuffled upload bytes."
   },
   "limits": "No blanket 100x speedup, reduction by half or complete historical defect and invariant proof. No stable warm reload improvement. No paid full episode. Retain the 90% coverage floor, independent grounding, cancellation, ownership and existing model limits.",
   "rollback": "Revert the integrated change through CI. No schema changes. Extra checkpoint support is optional and ignored by the preceding reader."

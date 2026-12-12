@@ -325,7 +325,12 @@ class DatabaseInterface:
                 description, duration, pub_date, audio_url
             )
     
-    def add_feed_episodes(self, podcast_id, pid, episodes, *, new_subscription=False):
+    def saved_feed_ids(self, eids):
+        if self.use_supabase:
+            return self.db.saved_feed_ids(self.user_id, eids)
+        return self.db.saved_feed_ids(eids)
+
+    def add_feed_episodes(self, podcast_id, pid, episodes, *, prechecked=False):
         """Return just the rows this call inserted, in feed order, once per ID."""
         unique = {}
         for ep in episodes:
@@ -340,7 +345,7 @@ class DatabaseInterface:
         if self.use_supabase:
             if not self.user_id:
                 raise ValueError("Cannot save episodes without an account")
-            inserted = self.db.insert_feed_rows(self.user_id, rows, new_subscription=new_subscription)
+            inserted = self.db.insert_feed_rows(self.user_id, rows, prechecked=prechecked)
         else:
             inserted = self.db.insert_feed_rows(rows)
         return [ep for eid, ep in unique.items() if eid in inserted]

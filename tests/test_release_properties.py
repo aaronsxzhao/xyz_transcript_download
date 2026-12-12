@@ -184,7 +184,7 @@ def test_feed_import_is_ordered_idempotent_and_transactional(db_interface):
     for order in itertools.permutations([ep(1), ep(2), ep(1, 'Changed')]):
         saved = db_interface.add_feed_episodes(key, 'show', order)
         assert [x.eid for x in saved] in (['1','2'], [])
-        assert not db_interface.add_feed_episodes(key, 'show', order, new_subscription=True)
+        assert not db_interface.add_feed_episodes(key, 'show', order, prechecked=True)
         assert db_interface.get_episode('1').title == 'Fixture'
     with pytest.raises(sqlite3.IntegrityError, match='NOT NULL'):
         db_interface.add_feed_episodes(key, 'show', [ep(3),ep(4,None)])
@@ -207,7 +207,7 @@ def test_feed_cloud_duplicates_use_only_confirmed_receipts_and_never_replace_exi
     assert [(row['user_id'],row['eid']) for row in table.upsert.call_args.args[0]] == [('A','2'),('A','3')]
     table.upsert.return_value.select.assert_called_once_with('eid')
     table.reset_mock()
-    db.add_feed_episodes(7, 'show', [ep(i) for i in range(50)], new_subscription=True)
+    db.add_feed_episodes(7, 'show', [ep(i) for i in range(50)], prechecked=True)
     table.select.assert_not_called()
     assert table.upsert.call_count == 1
 
@@ -339,7 +339,7 @@ def test_cloud_write_conflict_and_identity_are_transmitted_by_the_actual_postgre
         db = SupabaseDatabase.__new__(SupabaseDatabase)
         db.client = SyncPostgrestClient('https://fixture.invalid', http_client=transport)
         rows = [{'eid': str(i), 'user_id': 'old'} for i in range(129)]
-        assert db.insert_feed_rows('owner', rows, new_subscription=True) == {str(i) for i in range(1, 129)}
+        assert db.insert_feed_rows('owner', rows, prechecked=True) == {str(i) for i in range(1, 129)}
         assert pages == [64, 64, 1]
 
 
@@ -378,3 +378,91 @@ def test_cached_delivery_requires_the_reviewed_draft_and_complete_inventory(dama
             with pytest.raises(RuntimeError, match='Review required'):
                 generate(engine, source, 'Title')
             review.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_server_startup_overlaps_independent_reads_without_warming_keys_in_local_mode(monkeypatch):
+    import threading
+    from api.main import _startup_reads
+    barrier = threading.Barrier(2, timeout=5)
+
+    def concurrent(result):
+        barrier.wait()
+        return result
+
+    jobs, keys = [{'id':'one'}], {'keys':[]}
+    read = Mock(side_effect=lambda: concurrent(jobs))
+    warm = Mock(side_effect=lambda: concurrent(keys))
+    monkeypatch.setattr('api.job_persistence.restore_jobs', read)
+    monkeypatch.setattr('api.auth._get_cached_jwks', warm)
+    restored, cached = await _startup_reads(True)
+    assert (restored, cached) == (jobs, keys)
+    read.side_effect = lambda: jobs
+    assert await _startup_reads(False) == (jobs, None)
+    warm.assert_called_once_with()
+    read.side_effect = RuntimeError('storage')
+    warm.side_effect = lambda: keys
+    with pytest.raises(RuntimeError, match='storage'):
+        await _startup_reads(True)
+
+
+def _page_client(ids):
+    import xyz_client
+    client = xyz_client.XyzClient.__new__(xyz_client.XyzClient)
+    client.session = Mock()
+    client.session.get.return_value.content = ''.join(f'<a href="/episode/{eid}">Item</a>' for eid in ids).encode()
+    client.get_episode_by_share_url = Mock(side_effect=lambda url: ep(url.rsplit('/',1)[1]))
+    return client
+
+
+def test_subscription_refresh_never_downloads_known_details_or_moves_the_page_boundary():
+    # Duplicate anchors and all membership subsets. Keep the selected episode even when absent from the feed.
+    ids = [str(i) for i in range(6)]
+    for count in range(7):
+        for group in itertools.combinations(ids, count):
+            known = set(group)
+            for order in (ids, ids[::-1]):
+                client = _page_client([x for eid in order for x in (eid, eid)])
+                for limit in (0, 1, 3, 6):
+                    client.get_episode_by_share_url.reset_mock()
+                    records, total = client.scan_episode_page('show', limit, existing_ids=known.intersection)
+                    expected = [eid for eid in order[:limit] if eid not in known]
+                    assert total == limit
+                    assert [x.eid for x in records] == expected
+                    assert client.get_episode_by_share_url.call_count == len(expected)
+    client = _page_client(ids)
+    chosen = ep(2, 'Selected')
+    assert client.get_episodes_from_page('show', selected=chosen)[2] is chosen
+    assert client.get_episode_by_share_url.call_count == len(ids) - 1
+
+
+@pytest.mark.parametrize('error', ['missing','invalid','wrong_show','wrong_episode'])
+def test_a_failed_detail_lookup_does_not_become_an_empty_subscription(error):
+    from xyz_client import SubscriptionSourceError
+    client = _page_client(['1','2'])
+    invalid = None if error == 'missing' else ep({'invalid':'','wrong_episode':'9'}.get(error,'2'))
+    if error == 'wrong_show':
+        invalid.pid = 'elsewhere'
+    client.get_episode_by_share_url.side_effect = lambda url: invalid
+    with pytest.raises(SubscriptionSourceError):
+        client.scan_episode_page('show', 2, existing_ids=lambda ids: {'1'})
+    assert client.get_episode_by_share_url.call_count == 1
+    if error == 'wrong_show':
+        assert invalid.pid == 'elsewhere'
+    assert _page_client([]).scan_episode_page('show', 2) == ([],0)
+
+
+@pytest.mark.asyncio
+async def test_manual_then_scheduled_refresh_only_fetches_new_items(db_interface, client, monkeypatch):
+    from api.main import _scan_podcasts_for_new_episodes
+    key = db_interface.add_podcast('show', 'Show', cover_url='https://fixture.invalid/cover.jpg')
+    db_interface.add_feed_episodes(key, 'show', [ep(i) for i in range(48)])
+    page = _page_client(list(range(50)))
+    monkeypatch.setattr('xyz_client.get_client', lambda: page)
+    response = await client.post('/api/podcasts/show/refresh')
+    assert response.status_code == 200
+    assert response.json()['total'] == 50 and response.json()['new_episodes'] == 2
+    assert page.get_episode_by_share_url.call_count == 2
+    assert await _scan_podcasts_for_new_episodes(db_interface) == (0,[])
+    assert page.get_episode_by_share_url.call_count == 2
+    assert len(db_interface.get_episodes_by_podcast('show')) == 50

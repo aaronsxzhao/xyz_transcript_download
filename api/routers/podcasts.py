@@ -520,7 +520,7 @@ async def _add_apple_podcast(url: str, db) -> PodcastResponse:
     if podcast_id is None:
         raise HTTPException(status_code=409, detail="Podcast subscription was not saved. Refresh your subscriptions and retry.")
     
-    added = await run_sync(db.add_feed_episodes, podcast_id, podcast.pid, episodes, new_subscription=True)
+    added = await run_sync(db.add_feed_episodes, podcast_id, podcast.pid, episodes, prechecked=True)
 
     return PodcastResponse(
         pid=podcast.pid, title=podcast.title, author=podcast.author,
@@ -539,7 +539,7 @@ async def _add_xyz_podcast(url: str, db) -> PodcastResponse:
     
     if is_episode_url:
         episode = await run_sync(client.get_episode_by_share_url, url)
-        if not episode:
+        if not episode or not episode.eid:
             raise HTTPException(status_code=404, detail="Could not fetch episode from URL")
         pid = episode.pid
         if not pid:
@@ -547,7 +547,7 @@ async def _add_xyz_podcast(url: str, db) -> PodcastResponse:
         if not pid:
             raise HTTPException(status_code=400, detail="Could not find parent podcast for this episode")
         podcast = await run_sync(client.get_podcast, pid)
-        if not podcast:
+        if not podcast or podcast.pid != pid:
             raise HTTPException(status_code=404, detail="Could not fetch parent podcast")
     else:
         episode = None
@@ -560,7 +560,7 @@ async def _add_xyz_podcast(url: str, db) -> PodcastResponse:
         raise HTTPException(status_code=400, detail="Already subscribed to this podcast")
 
     def fetch_episodes():
-        return client.get_episodes_from_page(podcast.pid, limit=50, strict=True)
+        return client.get_episodes_from_page(podcast.pid, limit=50, strict=True, selected=episode)
     episodes = await _fetch_source_episodes(fetch_episodes)
 
     def save_podcast():
@@ -575,7 +575,7 @@ async def _add_xyz_podcast(url: str, db) -> PodcastResponse:
     
     # A shared episode can be older than the first feed page.
     rows = [*episodes, episode] if episode else episodes
-    added = await run_sync(db.add_feed_episodes, podcast_id, podcast.pid, rows, new_subscription=True)
+    added = await run_sync(db.add_feed_episodes, podcast_id, podcast.pid, rows, prechecked=True)
 
     return PodcastResponse(
         pid=podcast.pid, title=podcast.title, author=podcast.author,
@@ -716,6 +716,7 @@ async def refresh_podcast_episodes(pid: str, user: Optional[User] = Depends(get_
         def fetch_episodes():
             return get_episodes_from_feed(feed_url, pid, limit=50, strict=True)
         episodes = await _fetch_source_episodes(fetch_episodes)
+        total = len(episodes)
     elif platform == 'xiaoyuzhou':
         from xyz_client import get_client
         client = get_client()
@@ -724,14 +725,14 @@ async def refresh_podcast_episodes(pid: str, user: Optional[User] = Depends(get_
             if fresh_info and fresh_info.cover_url:
                 await run_sync(db.update_podcast_cover, pid, fresh_info.cover_url)
         def fetch_episodes():
-            return client.get_episodes_from_page(pid, limit=50, strict=True)
-        episodes = await _fetch_source_episodes(fetch_episodes)
+            return client.scan_episode_page(pid, limit=50, existing_ids=db.saved_feed_ids)
+        episodes, total = await _fetch_source_episodes(fetch_episodes)
     else:
         raise HTTPException(status_code=400, detail="This podcast source does not support automatic episode refresh.")
     
-    added = await run_sync(db.add_feed_episodes, podcast.id, pid, episodes)
+    added = await run_sync(db.add_feed_episodes, podcast.id, pid, episodes, prechecked=platform == 'xiaoyuzhou')
     new_count = len(added)
-    return {"message": f"Found {new_count} new episodes", "total": len(episodes), 'new_episodes':new_count}
+    return {"message": f"Found {new_count} new episodes", "total": total, 'new_episodes':new_count}
 
 
 @router.post("/import-subscriptions", response_model=ImportSubscriptionsResponse)
@@ -821,7 +822,7 @@ async def import_user_subscriptions(
             if podcast_id is None:
                 raise RuntimeError("Podcast subscription was not saved")
             
-            await run_sync(db.add_feed_episodes, podcast_id, podcast.pid, episodes, new_subscription=True)
+            await run_sync(db.add_feed_episodes, podcast_id, podcast.pid, episodes, prechecked=True)
 
             newly_added += 1
             imported_names.append(podcast.title)
