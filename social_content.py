@@ -294,6 +294,7 @@ class SocialContent:
     media: list[dict] = field(default_factory=list)
     author_url: str = ''
     publication: str = ''
+    is_article: bool = field(default=False, kw_only=True)
 
     def metadata(self):
         return {'author': self.author, **({'publication': self.publication} if self.publication else {})}
@@ -329,6 +330,31 @@ def _twitter_article_image(media, base):
     return _link(((media or {}).get('media_info') or {}).get('original_img_url'), base)
 
 
+def _twitter_is_animation(info):
+    return info.get('type') in ('gif', 'animated_gif') or info.get('__typename') == 'ApiGif'
+
+
+def _twitter_article_mp4(info):
+    variants = info.get('variants') or (info.get('video_info') or {}).get('variants') or []
+    return max(
+        (row for row in variants if row.get('content_type', 'video/mp4') == 'video/mp4'
+         and row.get('url') and '.m3u8' not in row['url']),
+        key=lambda row: row.get('bitrate') or row.get('bit_rate') or 0,
+        default=None,
+    )
+
+
+def _twitter_article_embed(entry, base):
+    image = _twitter_article_image(entry, base)
+    if image:
+        return image, f'![Article image]({image})'
+    info = entry.get('media_info') or {}
+    video = _twitter_article_mp4(info)
+    target = _link(video['url'], base) if video else ''
+    label = 'Animation' if _twitter_is_animation(info) else 'Article video'
+    return target, f'[{label}]({target})' if target else ''
+
+
 def _twitter_article_body(article, base):
     """Restore Draft.js media at their referenced positions, not in a footer.
 
@@ -341,7 +367,8 @@ def _twitter_article_body(article, base):
         raise SocialSourceError('X returned an Article preview without the full body. The preview was not imported as complete content.')
     entries = content.get('entityMap') or []
     entities = entries if isinstance(entries, dict) else {str(item['key']): item.get('value', {}) for item in entries if 'key' in item}
-    media = {str(item.get('media_id')): item for item in article.get('media_entities', [])}
+    media = {str(item.get('media_id')): _twitter_article_embed(item, base)
+             for item in article.get('media_entities') or []}
     cover = _twitter_article_image(article.get('cover_media') or article.get('cover_media_results'), base)
     parts = [f'![Article cover]({cover})'] if cover else []
     placed = {cover} if cover else set()
@@ -358,27 +385,27 @@ def _twitter_article_body(article, base):
         for ref in block.get('entityRanges', []):
             entity = entities.get(str(ref.get('key')), {})
             payload = entity.get('data') or {}
-            replacement, images = [], []
+            replacement, media_urls = [], []
             if entity.get('type') == 'LINK':
                 target=_link(payload.get('url') or payload.get('href'),base)
                 if target: links.append({**ref,'url':target})
             if entity.get('type') == 'MEDIA':
                 for item in payload.get('mediaItems') or []:
-                    target = _twitter_article_image(media.get(str(item.get('mediaId'))), base)
+                    target, markup = media.get(str(item.get('mediaId')), ('', ''))
                     if target:
-                        replacement.append(f'![Article image]({target})')
-                        images.append(target)
+                        replacement.append(markup)
+                        media_urls.append(target)
             elif entity.get('type') == 'MARKDOWN' and payload.get('markdown'):
                 replacement.append(payload['markdown'])
             elif entity.get('type') == 'TWEET' and re.fullmatch(r'\d+', str(payload.get('tweetId', ''))):
                 replacement.append(f'[Embedded X post](https://x.com/i/status/{payload["tweetId"]})')
             start, length = ref.get('offset'), ref.get('length')
             if replacement and isinstance(start, int) and isinstance(length, int) and start >= 0 and length >= 0 and (start + length) * 2 <= len(encoded):
-                spans.append((start * 2, (start + length) * 2, '\n\n'.join(replacement), images))
+                spans.append((start * 2, (start + length) * 2, '\n\n'.join(replacement), media_urls))
         from source_rich_text import draft_inline
         styles=block.get('inlineStyleRanges') or []
         pieces, cursor = [], 0
-        for start, end, replacement, images in sorted(spans):
+        for start, end, replacement, media_urls in sorted(spans):
             if start < cursor:
                 continue
             try:
@@ -387,7 +414,7 @@ def _twitter_article_body(article, base):
             except UnicodeDecodeError:
                 continue
             pieces.extend([draft_inline(raw,styles,links,cursor//2,start//2), replacement])
-            placed.update(images)
+            placed.update(media_urls)
             cursor = end
         pieces.append(draft_inline(raw,styles,links,cursor//2))
         prefix = {'header-one':'## ', 'header-two':'### ', 'header-three':'#### ', 'unordered-list-item':'- ', 'ordered-list-item':'1. ', 'blockquote':'> '}.get(block.get('type'), '')
@@ -395,10 +422,9 @@ def _twitter_article_body(article, base):
         indent='    '*min(8,max(0,depth)) if isinstance(depth,int) and block.get('type') in ('unordered-list-item','ordered-list-item') else ''
         from source_rich_text import protect_paragraph
         parts.append(indent + prefix + protect_paragraph(''.join(pieces)))
-    for item in media.values():
-        target = _twitter_article_image(item, base)
+    for target, markup in media.values():
         if target and target not in placed:
-            parts.append(f'![Article image]({target})')
+            parts.append(markup)
             placed.add(target)
     return '\n\n'.join(parts), cover
 
@@ -418,7 +444,8 @@ def _twitter(url: str, deadline: float) -> SocialContent:
                     images = list(dict.fromkeys(image for image in images if image))
                     body = '\n\n'.join([*(f'![Article image]({image})' for image in images), _escape(article['articleBody'])])
                     return SocialContent('twitter', final, article.get('headline') or 'X Article', body,
-                                         published=article.get('datePublished') or '', thumbnail=images[0] if images else '')
+                                         published=article.get('datePublished') or '', thumbnail=images[0] if images else '',
+                                         is_article=True)
         raise SocialSourceError('X did not expose this Article body publicly. Use the post linking to the Article or open it on X. A title/preview was not saved as a full Article.')
     ident = url.rsplit('/',1)[-1]
     # Public FxEmbed API v2 returns complete long-post text and Draft.js articles.
@@ -438,17 +465,22 @@ def _twitter(url: str, deadline: float) -> SocialContent:
         target = _link(photo.get('url'), url)
         if target: text += f'\n\n![{_escape(photo.get("altText", ""))}]({target})'
     for video in media.get('videos', []):
-        if video.get('type') == 'gif':
-            text += f'\n\n[Animation]({_link(video.get("url"), url)})'
+        if _twitter_is_animation(video):
+            target = _link(video.get('url'), url)
+            if target:
+                text += f'\n\n[Animation]({target})'
         else:
-            attachments.append({'url':_media_url(video.get('url'), 'twitter'), 'kind':'video', 'duration':video.get('duration') or 0})
-    for entry in article.get('media_entities', []):
+            target = _media_url(video.get('url'), 'twitter')
+            attachments.append({'url':target, 'kind':'video', 'duration':video.get('duration') or 0})
+            if article and f']({target})' not in text:
+                text += f'\n\n[Article video]({target})'
+    for entry in article.get('media_entities') or []:
         info = entry.get('media_info') or {}
-        variants = info.get('variants') or (info.get('video_info') or {}).get('variants') or []
-        variants = [row for row in variants if row.get('content_type', 'video/mp4') == 'video/mp4' and '.m3u8' not in row.get('url', '')]
-        if variants:
-            variant=max(variants,key=lambda row:row.get('bitrate') or row.get('bit_rate') or 0)
-            attachments.append({'url':_media_url(variant.get('url'),'twitter'),'kind':'video','duration':((info.get('video_info') or info).get('duration_millis') or 0)/1000})
+        if _twitter_is_animation(info):
+            continue
+        variant = _twitter_article_mp4(info)
+        if variant:
+            attachments.append({'url':_media_url(variant['url'],'twitter'),'kind':'video','duration':((info.get('video_info') or info).get('duration_millis') or 0)/1000})
     quote = post.get('quote') or {}
     if quote.get('text'):
         text += '\n\n## Quoted post\n\n' + _escape(quote['text'])
@@ -459,7 +491,8 @@ def _twitter(url: str, deadline: float) -> SocialContent:
     title = article.get('title') or (post.get('text') or 'X post').splitlines()[0][:120]
     return SocialContent('twitter', url, title, text.strip(), author.get('name') or author.get('display_name') or author.get('screen_name') or '', post.get('created_at') or '',
                          _twitter_article_image(article.get('cover_media') or article.get('cover_media_results'), url) or (media.get('photos') or [{}])[0].get('url', '') or ((media.get('videos') or [{}])[0].get('thumbnail_url') or ''), attachments,
-                         author_url='https://x.com/'+author['screen_name'] if re.fullmatch(r'[A-Za-z0-9_]{1,15}',author.get('screen_name') or '') else '')
+                         author_url='https://x.com/'+author['screen_name'] if re.fullmatch(r'[A-Za-z0-9_]{1,15}',author.get('screen_name') or '') else '',
+                         is_article=bool(article))
 
 
 def _substack(url: str, deadline: float) -> SocialContent:
