@@ -109,13 +109,15 @@
     "An unchanged 50-episode subscription still loaded 50 source detail pages before deduplication. Check saved IDs first, still count known entries toward the same page limit, and reuse the selected episode on initial subscription."
   ],
   "release_checks": {
-    "local": "2153 backend tests plus 7 separate loopback fixtures. 575 frontend tests. Vite production assets 196.9 KiB of 197.75 KiB budget.",
+    "local": "2177 backend tests plus 7 separate loopback fixtures. 575 frontend tests. Vite production assets 196.9 KiB of 197.75 KiB budget.",
     "browsers": "Sandboxed local Chrome and WebKit document startup, optional module failure, fonts, Classic and Editorial in light/dark at 390, 820 and 1440 with reload. Chrome network resilience, rollback and page loading. Inspected local 390px Classic dark dashboard and busy screenshots. No physical device test.",
     "proofs": "python scripts/prove_processing_invariants.py with z3-solver 5.5.0.0. Nine negated predicates unsatisfiable under stated assumptions. Only the count comparison calls application code directly. These models do not certify source semantics, network behavior or the full program.",
     "properties": [
       "tests/test_release_properties.py",
       "tests/test_summary_throughput_quality.py",
-      "web/tests/launch-properties.test.ts"
+      "web/tests/launch-properties.test.ts",
+      "tests/test_release_boundaries.py",
+      "scripts/stress_processing_invariants.py"
     ],
     "history": {
       "first_parent": 566,
@@ -153,7 +155,15 @@
     },
     "history_limits": "python scripts/audit_regression_history.py 9a0802e0 --unlinked. Keyword matches include non-bugs and miss some fixes. PR links trace related properties, not exhaustive conversion. Legacy integration and browser tests retained.",
     "ci_and_deploy": "Record Continuous Testing and Deploy to Oracle Cloud results against the exact revisions in the associated PR. Local checks do not establish deployment or live model quality.",
-    "generated": "94 synthetic restart scenarios across 12 inventory sizes, 13010 independent source-line checks. Additional local Hypothesis stress run over 2510 inputs for Unicode, thresholds, gzip, timezone comparisons and shuffled upload bytes."
+    "generated": "94 synthetic restart scenarios across 12 inventory sizes, 13010 independent source-line checks. Additional local Hypothesis stress run over 2510 inputs for Unicode, thresholds, gzip, timezone comparisons and shuffled upload bytes.",
+    "coverage_scope": "Compare git diff -U0 from 9a0802e0 to coverage.py --branch JSON. Count executed/missing lines and branch arcs with origin on an added line in the 17 changed application Python files. Exclude scripts, tests, deleted lines, frontend and seven separately run loopback fixtures. Execution is not a correctness proof.",
+    "test_isolation": "The startup/shutdown fixture owns independent thread pools. Running it against process-wide pools stopped the later video cancel/retry test. Reproduced and checked the original order after isolating the fixture.",
+    "changed_python_coverage": {
+      "lines_run": 352,
+      "lines_missed": 0,
+      "arcs_run": 172,
+      "arcs_missed": 0
+    }
   },
   "limits": "No blanket 100x speedup, reduction by half or complete historical defect and invariant proof. No stable warm reload improvement. No paid full episode. Retain the 90% coverage floor, independent grounding, cancellation, ownership and existing model limits.",
   "rollback": "Revert the integrated change through CI. No schema changes. Extra checkpoint support is optional and ignored by the preceding reader."
