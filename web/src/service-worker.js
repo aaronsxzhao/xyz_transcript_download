@@ -11,15 +11,19 @@ async function notifyUpdate() {
 async function updateShell() {
   if (refresh) return refresh;
   refresh = (async () => {
-    const response = await fetch('/index.html?__xyz_shell=' + VERSION, {cache:'no-store', credentials:'omit'});
+    const cache = await caches.open(CACHE);
+    const previous = await cache.match(SHELL);
+    const etag = previous?.headers.get('etag');
+    const response = await fetch('/index.html?__xyz_shell=' + VERSION, {
+      cache:'no-store', credentials:'omit', headers:etag ? {'If-None-Match':etag} : {},
+    });
+    if (previous && response.status === 304) return;
     if (!response.ok || !response.headers.get('content-type')?.includes('text/html')) throw new Error('Public shell unavailable');
     const html = await response.clone().text();
     // Never retain a proxy error/challenge as the application.
     if (!html.includes('id="xyz-auth-config"') || !html.includes('id="root"')) throw new Error('Invalid app shell');
-    const cache = await caches.open(CACHE);
-    const previous = await cache.match(SHELL);
     // Make the entry and its static dependencies available before updating HTML.
-    const assets = [...new Set([...html.matchAll(/(?:src|href)="(\/assets\/[^"<>]+\.(?:js|css))"/g)].map(match => match[1]))];
+    const assets = [...new Set([...html.replace(/<link[^>]*data-inlined-style[^>]*>/g, '').matchAll(/(?:src|href)="(\/assets\/[^"<>]+\.(?:js|css))"/g)].map(match => match[1]))];
     for (const url of assets) {
       if (!await cache.match(url)) {
         const asset = await fetch(url, {credentials:'omit'});
@@ -56,7 +60,8 @@ self.addEventListener('fetch', event => {
     // Error recovery always has a way to bypass a cached document.
     if (url.searchParams.has('__xyz_boot')) return;
     event.respondWith((async () => {
-      const cached = await (await caches.open(CACHE)).match(SHELL);
+      // Denied storage must not turn a working network into a blank screen.
+      const cached = await caches.open(CACHE).then(cache => cache.match(SHELL)).catch(() => null);
       if (!cached) return fetch(request);
       event.waitUntil(updateShell().catch(() => {}));
       return cached;
@@ -64,13 +69,16 @@ self.addEventListener('fetch', event => {
   } else if (/^\/assets\/[A-Za-z0-9_.-]+\.(js|css|woff2?)$/.test(url.pathname)) {
     event.respondWith((async () => {
       // Exact hashed paths only; keep the preceding release usable for open tabs.
-      const cached = await caches.match(request);
+      const cached = await caches.match(request).catch(() => null);
       if (cached) return cached;
       const response = await fetch(request);
       if (response.ok && !response.headers.get('content-type')?.includes('text/html')) {
-        const cache = await caches.open(CACHE);
-        const keys = await cache.keys();
-        if (keys.length < 160) await cache.put(request, response.clone());
+        const copy = response.clone();
+        // Cache limits or a full disk cannot delay or discard the asset.
+        event.waitUntil((async () => {
+          const cache = await caches.open(CACHE);
+          if ((await cache.keys()).length < 160) await cache.put(request, copy);
+        })().catch(() => {}));
       }
       return response;
     })());

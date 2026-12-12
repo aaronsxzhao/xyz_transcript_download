@@ -233,7 +233,7 @@ def test_cloud_recovery_admits_legacy_file_jobs_and_explains_unrecoverable_sourc
     monkeypatch.setattr('config.USE_SUPABASE',True)
     monkeypatch.setattr(job_persistence,'restore_jobs',lambda:[])
     saved=Mock();monkeypatch.setattr(job_persistence,'save_job',saved)
-    client=Mock();client.table.return_value.select.return_value.in_.return_value.limit.return_value.execute.return_value=SimpleNamespace(data=[])
+    client=Mock();client.table.return_value.select.return_value.in_.return_value.order.return_value.limit.return_value.execute.return_value=SimpleNamespace(data=[])
     monkeypatch.setattr(supabase_client,'get_supabase_admin_client',lambda:client)
     job=ProcessingStatus(job_id='legacy',user_id='alice',status='pending',source_url='https://example.org/episode')
     broken=ProcessingStatus(job_id='no-source',user_id='alice',status='pending')

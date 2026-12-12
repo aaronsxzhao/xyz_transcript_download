@@ -634,31 +634,18 @@ def process_episode_sync(job_id: str, episode_url: str, transcribe_only: bool = 
                 if podcast:
                     podcast_id_for_db = podcast.id
                     
+                    # Include older shared episodes and the first page in the same
+                    # insert. An unavailable feed must not block the selected episode.
+                    saved_page = False
                     if is_new_subscription:
                         try:
-                            all_episodes = client.get_episodes_from_page(pid, limit=50)
-                            added_count = 0
-                            for ep in all_episodes:
-                                if not db_interface.episode_exists(ep.eid):
-                                    db_interface.add_episode(
-                                        eid=ep.eid, pid=ep.pid, podcast_id=podcast.id,
-                                        title=ep.title, description=ep.description,
-                                        duration=ep.duration, pub_date=ep.pub_date,
-                                        audio_url=ep.audio_url,
-                                    )
-                                    added_count += 1
-                            logger.info(f"Added {added_count} episodes from podcast to database")
+                            page = client.get_episodes_from_page(pid, limit=50)
+                            db_interface.add_feed_episodes(podcast.id, pid, [*page, episode], new_subscription=True)
+                            saved_page = True
                         except Exception as e:
-                            logger.warning(f"Failed to fetch all episodes: {e}")
-                    
-                    if not db_interface.episode_exists(episode.eid):
-                        db_interface.add_episode(
-                            eid=episode.eid, pid=pid, podcast_id=podcast.id,
-                            title=episode.title, description=episode.description,
-                            duration=episode.duration, pub_date=episode.pub_date,
-                            audio_url=episode.audio_url,
-                        )
-                        logger.info(f"Added current episode to database: {episode.title}")
+                            logger.warning(f"Could not import podcast page: {type(e).__name__}")
+                    if not saved_page:
+                        db_interface.add_feed_episodes(podcast.id, pid, [episode])
             else:
                 logger.warning(f"Could not find podcast ID for episode {episode.eid} - episode won't appear in podcast page")
         

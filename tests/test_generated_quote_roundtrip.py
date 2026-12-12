@@ -38,7 +38,7 @@ async def test_new_generation_retains_quotes_through_save_read_and_export(client
     # APIs and exports run through real code in both generation modes.
     with patch('transcript_reading.call_json',side_effect=response), \
          patch('coverage_ledger.build_inventory',return_value=({},[])), \
-         patch('coverage_ledger.audit',return_value={'status':'model_reviewed'}):
+         patch('coverage_ledger.audit',return_value={'status':'model_reviewed', 'items':[{'id':'C1','status':'covered','paragraph_ids':['P1']}]}):
         note=s.summarize(transcript,episode_title='New note')
     expected=[(first,'00:00:00'),(second,'00:00:31')]
     assert note is not None

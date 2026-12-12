@@ -22,6 +22,20 @@ def podcast_payload(job):
     return {key:getattr(job,key) for key in ('source_url','transcribe_only','user_id','whisper_model','llm_model','resummarize','force')}
 
 
+def _may_recover_video(task, record):
+    if not record:
+        return True
+    if record['state'] in ('queued', 'running') or task['status'] != 'pending':
+        return False
+    # Only a newer explicit retry can reopen a terminal work record.
+    from datetime import datetime
+    def timestamp(value):
+        if isinstance(value, (int, float)):
+            return value
+        return datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp() if value else 0
+    return timestamp(task.get('updated_at')) > timestamp(record['updated_at'])
+
+
 class Worker:
     def __init__(self,store=None,group='embedded',slots=2):
         self.store=store or get_store()
@@ -33,6 +47,7 @@ class Worker:
         self.pool=ThreadPoolExecutor(max_workers=slots,thread_name_prefix='durable_content')
         self.active={}
         self.thread=None
+        self._video_cursor = None
         self.last_poll=time.monotonic()
 
     def start(self):
@@ -58,10 +73,11 @@ class Worker:
             retained={job.job_id:job.model_dump() for job in processing.jobs.values()}
         if USE_SUPABASE:
             retained.update({row['job_id']:row for row in restore_jobs()})
-        rows=list(retained.values())
-        for data in rows:
-            job=ProcessingStatus(**data)
-            if job.status in TERMINAL: continue
+        jobs = [ProcessingStatus(**data) for data in retained.values() if data.get('status') not in TERMINAL]
+        known = self.store.recovery_records('podcast', ((job.user_id, job.job_id) for job in jobs))
+        for job in jobs:
+            if (job.user_id, job.job_id) in known:
+                continue
             if USE_SUPABASE and not job.user_id:
                 processing.jobs[job.job_id]=job
                 processing.update_job_status(job.job_id,'failed',0,
@@ -84,27 +100,32 @@ class Worker:
             payload=podcast_payload(job);payload['episode_url']=payload.pop('source_url')
             self.store.enqueue(job.user_id,'podcast',job.job_id,'podcast:'+(job.checkpoint_root or job.job_id),payload)
         if USE_SUPABASE:
-            # One bounded query for active rows, no media/transcript payload download.
+            # One bounded page per tick. A fixed first page can permanently
+            # starve later rows when the first 500 tasks are still active.
             from api.supabase_client import get_supabase_admin_client
-            tasks=get_supabase_admin_client().table('video_tasks').select('id,user_id,url,platform,style,formats,quality,model,extras,video_quality,video_understanding,video_interval,grid_cols,grid_rows,status,updated_at').in_('status',['pending','parsing','downloading','transcribing','summarizing','saving','cancelling']).limit(500).execute().data or []
+            query = get_supabase_admin_client().table('video_tasks').select(
+                'id,user_id,url,platform,style,formats,quality,model,extras,video_quality,'
+                'video_understanding,video_interval,grid_cols,grid_rows,status,updated_at'
+            ).in_('status', ['pending','parsing','downloading','transcribing','summarizing','saving','cancelling'])
+            if self._video_cursor:
+                query = query.gt('id', self._video_cursor)
+            tasks = query.order('id').limit(500).execute().data or []
+            self._video_cursor = tasks[-1]['id'] if len(tasks) == 500 else None
         else:
             from video_task_db import get_video_task_db
             tasks=[t for t in get_video_task_db().list_tasks() if t['status'] not in TERMINAL and t['status']!='discovered']
+        known = self.store.recovery_records('video', ((t['user_id'], t['id']) for t in tasks))
         for task in tasks:
+            key = task['user_id'], task['id']
+            if not _may_recover_video(task, known.get(key)):
+                continue
             existing=self.store.latest(task['user_id'],'video',task['id'])
+            if not _may_recover_video(task, existing):
+                continue
             if task['status']=='cancelling' and not existing:
                 from video_task_db import get_video_task_db
                 get_video_task_db().update_task(task['id'],{'status':'cancelled','message':'Cancelled'})
                 continue
-            if existing:
-                # A request can die after resetting the domain row but before
-                # enqueueing its new attempt. Only a newer explicit pending
-                # state reopens a terminal queue record.
-                from datetime import datetime
-                def timestamp(value):
-                    if isinstance(value,(int,float)): return value
-                    return datetime.fromisoformat(value.replace('Z','+00:00')).timestamp() if value else 0
-                if existing['state'] in ('queued','running') or task['status']!='pending' or timestamp(task.get('updated_at'))<=timestamp(existing['updated_at']): continue
             payload={key:task.get(key,default) for key,default in dict(url='',platform='',style='detailed',formats=['toc','summary','screenshot'],quality='medium',extras='',video_understanding=False,video_interval=4,grid_cols=3,grid_rows=3,video_quality='720',user_id=None).items()}
             payload['llm_model']=task.get('model') or ''
             self.store.enqueue(task['user_id'],'video',task['id'],'video:'+task['id']+(':'+str(uuid.uuid4()) if existing else ''),payload)

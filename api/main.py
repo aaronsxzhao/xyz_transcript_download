@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from typing import Optional
 from fastapi import FastAPI, Depends, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.gzip import GZipMiddleware
+from api.static_assets import NegotiatedGZipMiddleware, accepts_gzip
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, Response
 from fastapi.responses import JSONResponse
@@ -96,26 +96,11 @@ async def _scan_podcasts_for_new_episodes(db, inter_podcast_delay: Optional[floa
             else:
                 continue
 
-            new_count = 0
-            for ep in episodes:
-                if not await asyncio.to_thread(db.episode_exists, ep.eid):
-                    await asyncio.to_thread(db.add_episode,
-                        eid=ep.eid,
-                        pid=ep.pid,
-                        podcast_id=podcast.id,
-                        title=ep.title,
-                        description=ep.description,
-                        duration=ep.duration,
-                        pub_date=ep.pub_date,
-                        audio_url=ep.audio_url,
-                    )
-                    new_count += 1
-                    new_episodes_list.append({
-                        "eid": ep.eid,
-                        "title": ep.title,
-                        "podcast_title": podcast.title,
-                        "podcast_pid": podcast.pid,
-                    })
+            added = await asyncio.to_thread(db.add_feed_episodes, podcast.id, podcast.pid, episodes) if episodes else []
+            new_count = len(added)
+            new_episodes_list.extend({
+                "eid": ep.eid, "title": ep.title, "podcast_title": podcast.title, "podcast_pid": podcast.pid,
+            } for ep in added)
 
             if new_count > 0:
                 logger.info(f"[PodcastChecker] Found {new_count} new episode(s) for '{podcast.title}'")
@@ -331,7 +316,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.add_middleware(GZipMiddleware, minimum_size=500)
+app.add_middleware(NegotiatedGZipMiddleware, minimum_size=500)
 app.add_middleware(RequestTimingMiddleware)
 
 
@@ -741,14 +726,17 @@ def serve_frontend(path: str, request: Request):
     # Otherwise serve index.html for client-side routing
     index_path = frontend_dist / "index.html"
     if index_path.exists():
-        from api.frontend import frontend_html
+        from api.frontend import frontend_html, public_document
         from config import USE_SUPABASE, SUPABASE_URL
-        import hashlib
         html = frontend_html(frontend_dist, path, USE_SUPABASE, SUPABASE_URL)
-        etag = '"' + hashlib.sha256(html.encode()).hexdigest()[:24] + '"'
-        headers = {"Cache-Control": "no-cache", "ETag": etag}
-        if request.headers.get("if-none-match") == etag:
+        compressed = accepts_gzip(request.headers) and not request.headers.get("range")
+        body, etag = public_document(html, compressed)
+        headers = {"Cache-Control": "no-cache", "ETag": etag, "Vary": "Accept-Encoding"}
+        if any(item.strip().removeprefix('W/') in ('*', etag)
+               for item in request.headers.get("if-none-match", "").split(',')):
             return Response(status_code=304, headers=headers)
-        return Response(html, media_type="text/html", headers=headers)
-    
+        if compressed:
+            headers["Content-Encoding"] = "gzip"
+        return Response(body, media_type="text/html", headers=headers)
+
     return {"error": "Frontend not found"}

@@ -313,6 +313,26 @@ class SupabaseDatabase:
             return result.data[0]["id"]
         return None
     
+    def insert_feed_rows(self, user_id: str, rows: list[dict], *, new_subscription: bool) -> set[str]:
+        """Skip unchanged rows on polling. The unique constraint arbitrates concurrent imports."""
+        if not self.client or not user_id:
+            raise RuntimeError("Episode storage unavailable")
+        inserted = set()
+        for start in range(0, len(rows), 64):
+            page = rows[start:start + 64]
+            if not new_subscription:
+                existing = (self.client.table("episodes").select("eid").eq("user_id", user_id)
+                            .in_("eid", [row["eid"] for row in page]).execute().data)
+                known = {row["eid"] for row in existing}
+                page = [row for row in page if row["eid"] not in known]
+            if page:
+                saved = self.client.table("episodes").upsert(
+                    [dict(row, user_id=user_id) for row in page],
+                    on_conflict="user_id,eid", ignore_duplicates=True,
+                ).select("eid").execute().data
+                inserted.update(row["eid"] for row in saved)
+        return inserted
+
     def update_episode_status(self, user_id: str, eid: str, status: str,
                                error_message: str = "") -> bool:
         """Update episode status."""

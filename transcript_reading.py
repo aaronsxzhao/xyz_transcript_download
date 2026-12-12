@@ -196,7 +196,7 @@ def serialize(lines):
     return [{'id':line.id, 'text':line.text} for line in lines]
 
 
-def _clean_prose(text):
+def _clean_prose(text, parser=None):
     if not isinstance(text, str) or not text.strip():
         raise SummaryOutputError('invalid')
     from markdown_it import MarkdownIt
@@ -204,7 +204,7 @@ def _clean_prose(text):
     # quotations remain available as evidence, not executable model media.
     if re.search(r'Screenshot-|\*?Content-\[', text, re.I):
         raise SummaryOutputError('invalid')
-    for token in MarkdownIt().parse(text):
+    for token in (parser if parser is not None else MarkdownIt()).parse(text):
         if token.type in ('heading_open', 'html_block'):
             raise SummaryOutputError('invalid')
         if any(child.type in ('image', 'html_inline') for child in token.children or []):
@@ -217,11 +217,15 @@ def validate_sections(data, lines, allowed=None):
         raise SummaryOutputError('invalid', reason='sections')
     lookup = {line.id:i for i,line in enumerate(lines)}
     allowed = set(allowed) if allowed is not None else set(lookup)
+    # A parser has no shared document state. Keep it local to this call so
+    # concurrent validations cannot share configuration or source content.
+    from markdown_it import MarkdownIt
+    parser = MarkdownIt()
     sections, media_issues = [], []
     for section in data['sections']:
         if not isinstance(section, dict) or not isinstance(section.get('heading'), str) or not section['heading'].strip():
             raise SummaryOutputError('invalid')
-        heading = _clean_prose(section['heading'])
+        heading = _clean_prose(section['heading'], parser)
         if '\n' in heading or '<' in heading or 'Screenshot-' in heading:
             raise SummaryOutputError('invalid')
         paragraphs = section.get('paragraphs')
@@ -231,7 +235,7 @@ def validate_sections(data, lines, allowed=None):
         for paragraph in paragraphs:
             if not isinstance(paragraph, dict):
                 raise SummaryOutputError('invalid')
-            text = _clean_prose(paragraph.get('text'))
+            text = _clean_prose(paragraph.get('text'), parser)
             spans = paragraph.get('source_ranges')
             if not isinstance(spans, list) or not spans:
                 raise SummaryOutputError('invalid', reason='source_ranges')
@@ -618,7 +622,8 @@ def call_json(engine, system, payload, timeout):
             raise
         if isinstance(error, json.JSONDecodeError):
             raise SummaryOutputError('invalid') from None
-        if getattr(error, 'code', None) in {'context_length_exceeded', 'max_context_length_exceeded', 'context_window_exceeded'}:
+        from model_execution import model_context_capacity_failure
+        if model_context_capacity_failure(error):
             raise SummaryOutputError('capacity') from None
         raise ReadingProviderError(error) from None
 
@@ -666,10 +671,27 @@ def generate(engine, source, title, *, formats=(), style='detailed', extras='',
             edition = {**saved['edition'], 'lines':lines}
             engine.generation_report.update(saved['report'])
             engine._quality_inventory = saved['inventory']
+            support = saved.get('coverage_support')
+            if isinstance(support, dict):
+                engine._coverage_support_snapshot = support
             engine._quality_attempt = saved['attempt'] + 1
             with execution.lock: execution.hits += 1
-            if engine.generation_report.get('delivery',{}).get('status')=='accepted':
-                return edition
+            if engine.generation_report.get('delivery',{}).get('status') == 'accepted':
+                # A status string alone cannot certify a restored or older draft.
+                from coverage_ledger import coverage_acceptable
+                from reading_delivery import draft_identity
+                report = engine.generation_report
+                if (report['delivery'].get('grounded') is True
+                        and report.get('grounded_draft_identity') == draft_identity(edition['sections'], edition['overview'])
+                        and coverage_acceptable(report.get('coverage_ledger'), engine.quality_coverage_threshold)
+                        and [row['id'] for row in report['coverage_ledger']['items']]
+                            == [row.get('id') for row in engine._quality_inventory[1]]):
+                    # The reviewed paragraphs are authoritative. Never publish a
+                    # stale separately serialized Markdown body from the cache.
+                    edition['markdown'] = render(edition['sections'], title, edition['overview'], formats, lines, duration)
+                    return edition
+                report.pop('grounded_draft_identity', None)
+                report.pop('delivery', None)
             try:
                 edition = accept_edition(engine, edition, title, source, formats, duration, stage_callback)
             finally:

@@ -252,7 +252,8 @@ def accept_edition(engine, edition, title, source, formats, duration, stage_call
     from transcript_reading import (call_json, REVIEW, REVIEW_TIMEOUT, serialize, public_draft,
         validate_review, render, organize_sections, batches)
     from reading_language import source_language_lock
-    from coverage_ledger import efficient_audit, coverage_acceptable, coverage_ratio, build_inventory, measure_coverage_round
+    from coverage_ledger import (efficient_audit, coverage_acceptable, coverage_ratio, build_inventory,
+                                 measure_coverage_round, incomplete_checks)
     report = engine.generation_report
     sections, lines, overview = edition['sections'], edition['lines'], edition['overview']
     baseline = copy.deepcopy(sections)
@@ -266,7 +267,7 @@ def accept_edition(engine, edition, title, source, formats, duration, stage_call
         if engine._quality_inventory[0].get('inventory_failed_batches'):
             engine._quality_inventory = build_inventory(engine, lines)
         report['coverage_ledger'] = measure_coverage_round(engine, 'resume', efficient_audit, lines, sections, overview,
-            prepared_inventory=engine._quality_inventory, stage_callback=stage_callback)
+            prepared_inventory=engine._quality_inventory, reuse_unchanged_support=True, stage_callback=stage_callback)
     grounding_repaired = False
     coverage_repaired = False
     late_contradiction_repaired = False
@@ -333,13 +334,10 @@ def accept_edition(engine, edition, title, source, formats, duration, stage_call
             # after that existing recovery opportunity. The remaining failures
             # cannot be fixed by the full-source delivery review.
             ledger = report.get('coverage_ledger', {})
-            if any(ledger.get(k) for k in ('failed_batches', 'inventory_failed_batches',
-                    'inventory_validation_failed_batches', 'ignored_boundary_items',
-                    'terminal_provider_failure')):
+            if incomplete_checks(ledger) or not ledger.get("items"):
                 raise SummaryOutputError('quality', reason='source_review'
                     if ledger.get('inventory_failed_batches') or ledger.get('inventory_validation_failed_batches')
                     else 'coverage')
-            ledger = report['coverage_ledger']
             if (not coverage_acceptable(ledger, threshold) and
                     (grounding_repaired or coverage_repaired or attempt>=2
                      or not hasattr(engine,'_quality_inventory'))):
@@ -351,11 +349,8 @@ def accept_edition(engine, edition, title, source, formats, duration, stage_call
                 contradicted_ids = {pid for item in ledger.get('items', [])
                     if item['status'] == 'contradicted'
                     for pid in item.get('paragraph_ids', [])}
-                has_failed_checks = any(ledger.get(k) for k in ('failed_batches',
-                    'inventory_failed_batches', 'inventory_validation_failed_batches',
-                    'ignored_boundary_items', 'terminal_provider_failure'))
                 if (grounding_repaired and not late_contradiction_repaired
-                        and contradicted_ids and not has_failed_checks and attempt < 2):
+                        and contradicted_ids and attempt < 2):
                     late_contradiction_repaired = True
                     report['late_contradiction_repair_attempts'] = 1
                     report['late_contradiction_repair_origin'] = 'same_delivery_iteration'
@@ -369,10 +364,7 @@ def accept_edition(engine, edition, title, source, formats, duration, stage_call
                         efficient_audit, lines, sections, overview, prepared_inventory=engine._quality_inventory,
                         allow_repairs=False, reuse_unchanged_support=True, stage_callback=stage_callback)
                     continue
-                hard_failure = (any(ledger.get(k) for k in ('failed_batches',
-                    'inventory_failed_batches', 'inventory_validation_failed_batches',
-                    'ignored_boundary_items', 'terminal_provider_failure')) or
-                    any(item['status']=='contradicted' for item in ledger.get('items', [])))
+                hard_failure = any(item['status']=='contradicted' for item in ledger.get('items', []))
                 if (not hard_failure and not coverage_repaired and attempt < 2
                         and hasattr(engine, '_quality_inventory')):
                     coverage_repaired = True
@@ -397,8 +389,9 @@ def accept_edition(engine, edition, title, source, formats, duration, stage_call
                 # Source-local receipts cover every source line. All batches see
                 # the same final draft; no intermediate edits or stale receipts.
                 partitioned_parts = list(batches(lines, 24000))
-                review_parts = ([lines] if getattr(engine,'generation_mode','single')=='single'
-                    else partitioned_parts)
+                whole_source = (getattr(engine, 'generation_mode', 'single') == 'single'
+                                and not report.get('final_source_capacity_fallback'))
+                review_parts = [lines] if whole_source else partitioned_parts
                 frozen_draft = copy.deepcopy(public_draft(sections))
                 known_ids = {p['id'] for s in frozen_draft for p in s['paragraphs']} | {'overview'}
                 from processing_parallel import bounded_map
@@ -526,8 +519,17 @@ def candidate_checkpoint(engine, source, title, options):
 def save_candidate(execution, identity, engine, edition):
     if execution is None: return
     execution.check()
-    execution.store.put_checkpoint(execution.owner, execution.source, 'reading.candidate.v1', identity, {
+    payload = {
         'edition':{key:value for key,value in edition.items() if key!='lines'},
         'report':copy.deepcopy(engine.generation_report),
         'inventory':copy.deepcopy(engine._quality_inventory),
-        'attempt':getattr(engine,'_quality_attempt',0)})
+        'attempt':getattr(engine,'_quality_attempt',0),
+    }
+    support = getattr(engine, '_coverage_support_snapshot', None)
+    if support:
+        from execution_store import CHECKPOINT_MAX_BYTES
+        payload['coverage_support'] = support
+        if len(json.dumps(payload, ensure_ascii=False).encode()) > CHECKPOINT_MAX_BYTES:
+            # A large proof must not displace an otherwise resumable draft.
+            del payload['coverage_support']
+    execution.store.put_checkpoint(execution.owner, execution.source, 'reading.candidate.v1', identity, payload)

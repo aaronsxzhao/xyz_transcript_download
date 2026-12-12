@@ -2,8 +2,37 @@
 import mimetypes
 import anyio
 from starlette.datastructures import Headers
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import FileResponse
 from starlette.staticfiles import StaticFiles, NotModifiedResponse
+
+
+def accepted_encodings(headers):
+    qualities = {}
+    for value in headers.getlist('accept-encoding'):
+        for item in value.lower().split(','):
+            name, *params = item.split(';')
+            try:
+                q = next((float(p.strip()[2:]) for p in params if p.strip().startswith('q=')), 1.0)
+            except ValueError:
+                q = 0
+            qualities[name.strip()] = q if 0 <= q <= 1 else 0
+    return qualities
+
+
+def accepts_gzip(headers):
+    encodings = accepted_encodings(headers)
+    return encodings.get('gzip', encodings.get('*', 0)) > 0
+
+
+class NegotiatedGZipMiddleware(GZipMiddleware):
+    """Starlette's substring check also matches gzip;q=0 and byte ranges."""
+    async def __call__(self, scope, receive, send):
+        if scope['type'] == 'http':
+            request = Headers(scope=scope)
+            if request.get('range') or not accepts_gzip(request):
+                return await self.app(scope, receive, send)
+        return await super().__call__(scope, receive, send)
 
 
 class VersionedStaticFiles(StaticFiles):
@@ -19,14 +48,7 @@ class VersionedStaticFiles(StaticFiles):
         # A Range request is defined against the identity representation.
         if request.get('range'):
             return response
-        qualities = {}
-        for item in request.get('accept-encoding', '').lower().split(','):
-            fields = item.strip().split(';')
-            try:
-                quality = next((float(field.strip()[2:]) for field in fields[1:] if field.strip().startswith('q=')), 1.0)
-            except ValueError:
-                quality = 0
-            qualities[fields[0]] = max(0, min(quality, 1))
+        qualities = accepted_encodings(request)
         for encoding, suffix in sorted([('br', '.br'), ('gzip', '.gz')], key=lambda item: qualities.get(item[0], qualities.get('*', 0)), reverse=True):
             if qualities.get(encoding, qualities.get('*', 0)) <= 0:
                 continue
