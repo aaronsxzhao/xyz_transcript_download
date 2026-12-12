@@ -8,7 +8,9 @@ export, copy, Notion export, versions and reading-history features.
 
 - X/Twitter posts: original text, photos/alt text, quoted-post text, author,
   publication time and source link. Long Articles included in a post use their
-  full structured body, not the preview.
+  full structured body, not the preview. Inline animations stay in the article
+  as links. If FFmpeg cannot extract an embedded video's audio, a new import
+  saves the complete article and its media links as **Original text**.
 - Direct X Article links: import the full body when the public page exposes it.
   Otherwise show an actionable source error and suggest the associated post link.
 - Substack articles: headings, paragraphs, lists, code, tables, images and links.

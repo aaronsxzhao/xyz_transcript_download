@@ -91,6 +91,25 @@ def test_article_video_variants_at_media_info_level_are_processed(monkeypatch):
     assert source.media == [{'url':'https://video.twimg.com/clip.mp4','kind':'video','duration':12}]
 
 
+@pytest.mark.parametrize('animation_type', [{'type':'animated_gif'}, {'__typename':'ApiGif'}])
+def test_x_article_mp4_animation_stays_in_the_article(monkeypatch, animation_type):
+    animation_url = 'https://video.twimg.com/animation.mp4'
+    article = {'title':'Article with an animation', 'content':{'blocks':[
+        {'text':'Before animation.'},
+        {'type':'atomic', 'text':' ', 'entityRanges':[{'key':0,'offset':0,'length':1}]},
+        {'text':'After animation.'}],
+        'entityMap':{'0':{'type':'MEDIA','data':{'mediaItems':[{'mediaId':'animation'}]}}}},
+        'media_entities':[{'media_id':'animation', 'media_info':{
+            **animation_type, 'video_info':{'variants':[{'url':animation_url, 'content_type':'video/mp4'}]}}}]}
+    monkeypatch.setattr(social, '_json', lambda *a: {'code':200, 'status':{'article':article}})
+
+    source = social.resolve_social_content('https://x.com/writer/status/123?a=share&s=46')
+
+    assert source.media == []
+    assert source.body.index('Before animation.') < source.body.index(animation_url) < source.body.index('After animation.')
+    assert source.body.count(animation_url) == 1
+
+
 def test_all_video_attachments_retain_source_order(monkeypatch):
     monkeypatch.setattr(social,'_json',lambda *a:{'code':200,'status':{'text':'Both clips matter','media':{'videos':[
         {'url':'https://video.twimg.com/first.mp4','duration':12},{'url':'https://video.twimg.com/second.mp4','duration':24}]}}})
@@ -256,6 +275,54 @@ def test_media_uses_existing_summary_pipeline_and_retains_original_post(worker,m
     assert summarizer.generate_note.call_args.kwargs['transcript_text'].startswith('Complete English transcript')
     assert task['transcript']['text'].startswith('Complete English transcript')
     assert task['duration']==120
+
+
+@pytest.mark.parametrize('article, existing_note', [(True, False), (False, False), (True, True)])
+def test_ffmpeg_failure_saves_new_article_text_without_replacing_a_saved_note(worker, monkeypatch, article, existing_note):
+    from video_downloader import VideoDownloadError, VideoMetadata
+
+    db, task_id, run = worker
+    if existing_note:
+        db.complete_task(task_id, 'Previously saved summary.', 'detailed', 'fixture', 'owner')
+    video_url = 'https://video.twimg.com/clip.mp4'
+    if article:
+        post = {'article':{'title':'Full article', 'content':{'blocks':[
+            {'text':'First paragraph.'}, {'text':'Final paragraph.'}]}, 'media_entities':[
+            {'media_id':'video', 'media_info':{'type':'video', 'video_info':{'variants':[
+                {'url':video_url, 'content_type':'video/mp4'}]}}}]}}
+    else:
+        post = {'text':'A video caption.', 'media':{'videos':[{'url':video_url,'type':'video'}]}}
+    monkeypatch.setattr(social, '_json', lambda *a: {'code':200, 'status':post})
+    monkeypatch.setattr('api.routers.video_notes.CHANNEL_FETCH_EXECUTOR.submit', Mock())
+    monkeypatch.setattr('api.user_settings.get_user_settings', lambda owner: {})
+    monkeypatch.setattr('api.llm_settings.resolve_llm_settings',
+        lambda *a: {'api_key':'test','base_url':'https://model.example','model':'fixture'})
+    downloader = Mock()
+    downloader.get_metadata.return_value = VideoMetadata(title='Fixture', thumbnail='', channel='Writer', duration=12)
+    downloader.get_subtitles.return_value = None
+    downloader.download_audio.side_effect = VideoDownloadError('FFmpeg is not installed or not found.', 'FFMPEG_MISSING')
+    monkeypatch.setattr('social_downloader.SocialDownloader', lambda source: downloader)
+    summarize = Mock(side_effect=AssertionError('No model call should be needed'))
+    monkeypatch.setattr('note_summarizer.get_note_summarizer', summarize)
+
+    run()
+
+    task = db.get_task(task_id, 'owner')
+    downloader.download_audio.assert_called_once()
+    summarize.assert_not_called()
+    if article and not existing_note:
+        assert task['status'] == 'success' and task['style'] == 'original'
+        assert task['formats'] == ['original'] and task['model'] == '' and task['error'] == ''
+        assert 'Final paragraph.' in task['markdown'] and video_url in task['markdown']
+        assert 'could not be transcribed' in task['markdown']
+        assert len(db.get_versions(task_id)) == 1
+    else:
+        assert task['status'] == 'failed' and task['error'] == 'FFMPEG_MISSING'
+        if existing_note:
+            assert task['markdown'] == 'Previously saved summary.'
+            assert len(db.get_versions(task_id)) == 1
+        else:
+            assert not task['markdown'] and not db.get_versions(task_id)
 
 
 def test_direct_article_jsonld_keeps_exposed_cover_and_publication_date(monkeypatch):
