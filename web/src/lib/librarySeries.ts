@@ -14,16 +14,18 @@ export function seriesIdentity(item:LibraryItem) {
 export type LibrarySeries={key:string;title:string;total:number;series:boolean;items:LibraryItem[]}
 export function groupLibrarySeries(items:LibraryItem[]):LibrarySeries[] {
   const rows:LibrarySeries[]=[], groups=new Map<string,LibrarySeries>()
+  const parts = new Map<LibraryItem,number>()
   for(const item of items){
     const identity=seriesIdentity(item)
     if(!identity){rows.push({key:item.kind+':'+item.id,title:item.title,total:1,series:false,items:[item]});continue}
     let group=groups.get(identity.id)
     if(!group){group={key:'series:'+identity.id,title:identity.title,total:identity.total,series:identity.total>1||identity.part>1,items:[]};groups.set(identity.id,group);rows.push(group)}
+    parts.set(item,identity.part)
     group.items.push(item)
     group.total=Math.max(group.total,identity.total)
     if(identity.total>1)group.title=identity.title
-    group.series ||= identity.total>1||identity.part>1||new Set(group.items.map(i=>seriesIdentity(i)?.part)).size>1
+    group.series ||= identity.total>1||identity.part>1
   }
-  for(const group of rows)if(group.series)group.items.sort((a,b)=>(seriesIdentity(a)?.part||1)-(seriesIdentity(b)?.part||1))
+  for(const group of rows)if(group.series)group.items.sort((a,b)=>parts.get(a)!-parts.get(b)!)
   return rows
 }

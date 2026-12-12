@@ -143,53 +143,51 @@ class XyzClient:
         url = f"https://www.xiaoyuzhoufm.com/podcast/{pid}"
         return self.get_podcast_by_url(url)
 
-    def get_episodes_from_page(self, pid: str, limit: int = 20, *, strict: bool = False) -> List[Episode]:
-        """
-        Get episodes by scraping the podcast page.
-        
-        Args:
-            pid: Podcast ID
-            limit: Maximum number of episodes
-            strict: Propagate source errors instead of returning an empty list.
-            
-        Returns:
-            List of episodes
-        """
-        url = f"https://www.xiaoyuzhoufm.com/podcast/{pid}"
-        episodes = []
+    def get_episodes_from_page(self, pid: str, limit: int = 20, *, strict: bool = False,
+                               selected: Optional[Episode] = None) -> List[Episode]:
+        episodes, _ = self.scan_episode_page(pid, limit, strict=strict, selected=selected)
+        return episodes
 
+    def scan_episode_page(self, pid: str, limit: int, *, existing_ids=None,
+                          strict: bool = True, selected: Optional[Episode] = None) -> tuple[List[Episode], int]:
+        """Read a bounded feed in source order. Return new details and the full page count.
+
+        Refresh only inserts missing episodes. Resolve account membership before
+        doing any per-episode I/O. A known entry still occupies one page slot.
+        """
+        if limit <= 0:
+            return [], 0
+        episodes = []
+        count = 0
         try:
-            response = self.session.get(url)
+            response = self.session.get(f"https://www.xiaoyuzhoufm.com/podcast/{pid}")
             response.raise_for_status()
             soup = BeautifulSoup(response.content, 'html.parser')
-
-            # Find episode links
-            episode_links = soup.find_all('a', href=re.compile(r'/episode/'))
-            seen_eids = set()
-
-            for link in episode_links[:limit * 2]:  # Get extra in case of duplicates
-                href = link.get('href', '')
-                eid = self._extract_id_from_url(href, "episode")
-                
-                if eid and eid not in seen_eids:
-                    seen_eids.add(eid)
-                    # Get episode details
-                    episode = self.get_episode_by_share_url(
-                        f"https://www.xiaoyuzhoufm.com/episode/{eid}"
-                    )
-                    if episode:
-                        episode.pid = pid
-                        episodes.append(episode)
-                    
-                    if len(episodes) >= limit:
-                        break
-
-        except Exception as e:
-            logger.error(f"Failed to get episodes: {e}")
+            links = soup.find_all('a', href=re.compile(r'/episode/'), limit=limit * 2)
+            ids = dict.fromkeys(eid for link in links
+                                if (eid := self._extract_id_from_url(link['href'], "episode")))
+            known = existing_ids(list(ids)) if ids and existing_ids else set()
+            unavailable = False
+            for eid in ids:
+                if eid not in known:
+                    episode = selected if selected and selected.eid == eid else self.get_episode_by_share_url(
+                        f"https://www.xiaoyuzhoufm.com/episode/{eid}")
+                    # Never assign a related show's episode to this subscription.
+                    if (not episode or episode.eid != eid or (episode.pid and episode.pid != pid)):
+                        unavailable = True
+                        continue
+                    episode.pid = pid
+                    episodes.append(episode)
+                count += 1
+                if count >= limit:
+                    break
+            if strict and unavailable and not episodes:
+                raise SubscriptionSourceError("Unable to retrieve episode details.", status_code=502)
+        except Exception as error:
+            logger.warning("Episode page unavailable (%s)", type(error).__name__)
             if strict:
                 raise
-
-        return episodes
+        return episodes, count
 
     def get_episodes(self, pid: str, limit: int = 20) -> List[Episode]:
         """Get episodes for a podcast."""

@@ -5,8 +5,11 @@ import {getAccountId} from './preferences'
 /** Fill collapsed series pages, or revalidate a previously loaded dashboard window.
  * Default reads stay capped at five; restored windows add only their saved page count. */
 export async function fetchGroupedLibraryPage(filters:string, cursor='', signal?:AbortSignal, minimum=0):Promise<LibraryPage> {
-  const target=Number(new URLSearchParams(filters).get('limit')||40)
+  const limit = Number(new URLSearchParams(filters).get('limit'))
+  const target = Number.isSafeInteger(limit) && limit > 0 ? limit : 40
+  if (!Number.isSafeInteger(minimum) || minimum < 0) minimum = 0
   const owner=getAccountId(), seen=new Set<string>()
+  const items = new Map<string,LibraryPage['items'][number]>()
   let result:LibraryPage={items:[],next_cursor:cursor||null}
   for(let reads=0;reads<5+Math.ceil(minimum/target);reads++) {
     signal?.throwIfAborted()
@@ -15,9 +18,12 @@ export async function fetchGroupedLibraryPage(filters:string, cursor='', signal?
     signal?.throwIfAborted()
     if(owner!==getAccountId())throw new Error('Account changed')
     if(!Array.isArray(page.items))throw new Error('Cannot load saved content')
-    result={...page,items:[...new Map([...result.items,...page.items].map(item=>[item.kind+':'+item.id,item])).values()]}
+    for (const item of page.items) items.set(item.kind+':'+item.id,item)
+    result={...page,items:[...items.values()]}
+    // Do not hand a looping provider cursor back to the Load more button.
+    if(!page.next_cursor||page.next_cursor===cursor||seen.has(page.next_cursor))return {...result,next_cursor:null}
     const groups=groupLibrarySeries(result.items)
-    if(!page.next_cursor||page.next_cursor===cursor||seen.has(page.next_cursor)||(result.items.length>=minimum && (groups.length>=target||groups.length===result.items.length)))break
+    if(result.items.length>=minimum && (groups.length>=target||groups.length===result.items.length))break
     seen.add(cursor);cursor=page.next_cursor
   }
   return result

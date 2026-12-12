@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from typing import Optional
 from fastapi import FastAPI, Depends, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.gzip import GZipMiddleware
+from api.static_assets import NegotiatedGZipMiddleware, accepts_gzip
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, Response
 from fastapi.responses import JSONResponse
@@ -92,30 +92,18 @@ async def _scan_podcasts_for_new_episodes(db, inter_podcast_delay: Optional[floa
                     continue
                 episodes = await asyncio.to_thread(get_episodes_from_feed, podcast.feed_url, podcast.pid, 50, strict=True)
             elif platform == 'xiaoyuzhou':
-                episodes = await asyncio.to_thread(get_client().get_episodes_from_page, podcast.pid, limit=50, strict=True)
+                episodes, _ = await asyncio.to_thread(
+                    get_client().scan_episode_page, podcast.pid, limit=50, existing_ids=db.saved_feed_ids)
             else:
                 continue
 
-            new_count = 0
-            for ep in episodes:
-                if not await asyncio.to_thread(db.episode_exists, ep.eid):
-                    await asyncio.to_thread(db.add_episode,
-                        eid=ep.eid,
-                        pid=ep.pid,
-                        podcast_id=podcast.id,
-                        title=ep.title,
-                        description=ep.description,
-                        duration=ep.duration,
-                        pub_date=ep.pub_date,
-                        audio_url=ep.audio_url,
-                    )
-                    new_count += 1
-                    new_episodes_list.append({
-                        "eid": ep.eid,
-                        "title": ep.title,
-                        "podcast_title": podcast.title,
-                        "podcast_pid": podcast.pid,
-                    })
+            added = await asyncio.to_thread(
+                db.add_feed_episodes, podcast.id, podcast.pid, episodes,
+                prechecked=platform == 'xiaoyuzhou') if episodes else []
+            new_count = len(added)
+            new_episodes_list.extend({
+                "eid": ep.eid, "title": ep.title, "podcast_title": podcast.title, "podcast_pid": podcast.pid,
+            } for ep in added)
 
             if new_count > 0:
                 logger.info(f"[PodcastChecker] Found {new_count} new episode(s) for '{podcast.title}'")
@@ -209,6 +197,15 @@ async def cleanup_generated_media_loop():
             await asyncio.sleep(300)
 
 
+async def _startup_reads(cloud):
+    """Warm public signing keys while loading saved jobs. Both finish before admission."""
+    from api.job_persistence import restore_jobs
+    if not cloud:
+        return await asyncio.to_thread(restore_jobs), None
+    from api.auth import _get_cached_jwks
+    return await asyncio.gather(asyncio.to_thread(restore_jobs), asyncio.to_thread(_get_cached_jwks))
+
+
 @app.on_event("startup")
 async def startup_event():
     """Capture the main event loop on startup for thread-safe broadcasting."""
@@ -217,9 +214,10 @@ async def startup_event():
     
     loop = asyncio.get_running_loop()
     processing.set_main_loop(loop)
-    from api.job_persistence import restore_jobs, reconcile_video_jobs, save_job
+    from api.job_persistence import reconcile_video_jobs, save_job
     from api.schemas import ProcessingStatus
-    for saved in await asyncio.to_thread(restore_jobs):
+    saved_jobs, jwks = await _startup_reads(USE_SUPABASE)
+    for saved in saved_jobs:
         job = ProcessingStatus(**saved)
         if not __import__('execution_store').enabled() and job.status not in {'completed', 'failed', 'cancelled'}:
             job.status = 'failed'
@@ -236,17 +234,11 @@ async def startup_event():
     
     # Log auth configuration
     if USE_SUPABASE:
-        from api.auth import _get_jwks_url, _get_cached_jwks
-        jwks_url = _get_jwks_url()
-        logger.info(f"[Auth] Supabase mode enabled")
-        logger.info(f"[Auth] JWKS URL: {jwks_url}")
+        logger.info("[Auth] Supabase mode enabled")
         if SUPABASE_JWT_SECRET:
             logger.info(f"[Auth] Legacy JWT secret: configured (length={len(SUPABASE_JWT_SECRET)})")
         else:
             logger.info("[Auth] Legacy JWT secret: not configured")
-        # Pre-fetch JWKS for faster first request
-        logger.info("[Auth] Pre-fetching JWKS keys...")
-        jwks = await asyncio.to_thread(_get_cached_jwks)
         if jwks:
             logger.info(f"[Auth] JWKS keys cached ({len(jwks.get('keys', []))} keys)")
         else:
@@ -331,7 +323,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.add_middleware(GZipMiddleware, minimum_size=500)
+app.add_middleware(NegotiatedGZipMiddleware, minimum_size=500)
 app.add_middleware(RequestTimingMiddleware)
 
 
@@ -741,14 +733,17 @@ def serve_frontend(path: str, request: Request):
     # Otherwise serve index.html for client-side routing
     index_path = frontend_dist / "index.html"
     if index_path.exists():
-        from api.frontend import frontend_html
+        from api.frontend import frontend_html, public_document
         from config import USE_SUPABASE, SUPABASE_URL
-        import hashlib
         html = frontend_html(frontend_dist, path, USE_SUPABASE, SUPABASE_URL)
-        etag = '"' + hashlib.sha256(html.encode()).hexdigest()[:24] + '"'
-        headers = {"Cache-Control": "no-cache", "ETag": etag}
-        if request.headers.get("if-none-match") == etag:
+        compressed = accepts_gzip(request.headers) and not request.headers.get("range")
+        body, etag = public_document(html, compressed)
+        headers = {"Cache-Control": "no-cache", "ETag": etag, "Vary": "Accept-Encoding"}
+        if any(item.strip().removeprefix('W/') in ('*', etag)
+               for item in request.headers.get("if-none-match", "").split(',')):
             return Response(status_code=304, headers=headers)
-        return Response(html, media_type="text/html", headers=headers)
-    
+        if compressed:
+            headers["Content-Encoding"] = "gzip"
+        return Response(body, media_type="text/html", headers=headers)
+
     return {"error": "Frontend not found"}

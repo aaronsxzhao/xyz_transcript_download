@@ -1,4 +1,6 @@
 """Public app bootstrap data and route preloads, available with the HTML."""
+import gzip
+import hashlib
 import json
 import re
 from functools import lru_cache
@@ -67,3 +69,12 @@ def _render(directory: str, index_stamp: int, manifest_stamp: int, page: str,
             key=next((key for key,entry in manifest.items() if entry.get('name')==page and entry.get('file','').endswith('.js')),key)
         preload(key)
     return html.replace("</head>", "\n".join(additions) + "\n</head>")
+
+
+@lru_cache(maxsize=8)
+def public_document(html: str, compressed: bool) -> tuple[bytes, str]:
+    """Cache only rendered public HTML. Routes/config/build changes key on actual bytes."""
+    body = html.encode("utf-8")
+    if compressed:
+        body = gzip.compress(body, compresslevel=6, mtime=0)
+    return body, '"' + hashlib.sha256(body).hexdigest()[:24] + '"'

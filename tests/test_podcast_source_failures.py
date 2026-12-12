@@ -28,7 +28,7 @@ def source(request, monkeypatch):
         cover_url="", feed_url="https://example.com/feed.xml",
     )
     episode = SimpleNamespace(
-        eid="source-episode", pid=podcast.pid, title="Episode", description="",
+        eid="0123456789abcdef01234567", pid=podcast.pid, title="Episode", description="",
         duration=60, pub_date="2026-10-23", audio_url="https://example.com/audio.mp3",
     )
     network = Mock(side_effect=requests.Timeout("source timeout"))
@@ -98,7 +98,7 @@ async def test_subscription_conflict_does_not_save_episodes_without_a_parent(cli
     monkeypatch.setattr(podcasts, "get_db", lambda _: db_interface)
     monkeypatch.setattr(db_interface, "add_podcast", lambda *a, **kw: None)
     save_episode = Mock()
-    monkeypatch.setattr(db_interface, "add_episode", save_episode)
+    monkeypatch.setattr(db_interface, "add_feed_episodes", save_episode)
     response = await client.post("/api/podcasts", json={"url": source.url})
     assert response.status_code == 409
     save_episode.assert_not_called()

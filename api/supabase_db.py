@@ -313,6 +313,34 @@ class SupabaseDatabase:
             return result.data[0]["id"]
         return None
     
+    def saved_feed_ids(self, user_id: str, eids: list[str]) -> set[str]:
+        if not self.client or not user_id:
+            raise RuntimeError("Episode storage unavailable")
+        known = set()
+        for start in range(0, len(eids), 64):
+            existing = (self.client.table("episodes").select("eid").eq("user_id", user_id)
+                        .in_("eid", eids[start:start + 64]).execute().data)
+            known.update(row["eid"] for row in existing)
+        return known
+
+    def insert_feed_rows(self, user_id: str, rows: list[dict], *, prechecked: bool) -> set[str]:
+        """Skip unchanged rows on polling. The unique constraint arbitrates concurrent imports."""
+        if not self.client or not user_id:
+            raise RuntimeError("Episode storage unavailable")
+        inserted = set()
+        for start in range(0, len(rows), 64):
+            page = rows[start:start + 64]
+            if not prechecked:
+                known = self.saved_feed_ids(user_id, [row["eid"] for row in page])
+                page = [row for row in page if row["eid"] not in known]
+            if page:
+                saved = self.client.table("episodes").upsert(
+                    [dict(row, user_id=user_id) for row in page],
+                    on_conflict="user_id,eid", ignore_duplicates=True,
+                ).select("eid").execute().data
+                inserted.update(row["eid"] for row in saved)
+        return inserted
+
     def update_episode_status(self, user_id: str, eid: str, status: str,
                                error_message: str = "") -> bool:
         """Update episode status."""

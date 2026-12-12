@@ -219,7 +219,7 @@ def test_new_short_and_long_generations_use_the_source_linked_pipeline(video,lon
     calls=[]
     with patch('transcript_reading.call_json',side_effect=provider(calls)),patch.object(engine,'_edit_reading') as edit, \
          patch('coverage_ledger.build_inventory',return_value=({},[])), \
-         patch('coverage_ledger.audit',return_value={'status':'model_reviewed'}):
+         patch('coverage_ledger.audit',return_value={'status':'model_reviewed', 'items':[{'id':'C1','status':'covered','paragraph_ids':['P1']}]}):
         if video:result=engine.generate_note('Title',source)
         else:
             with patch('transcript_quality.validate_transcript'):

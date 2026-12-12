@@ -1,0 +1,170 @@
+{
+  "id": "2026-12-13-launch-performance",
+  "baseline": "9a0802e053394b8f0713b5aea567ac5d1bf77fce",
+  "candidate": "Source tree containing this report, incorporating the summary changes from 7d96bcb8c713e775db0acd444c886fc1fce91d4d. See the associated PR for exact CI, merge and deploy revisions.",
+  "scope": "Local production builds, synthetic account, loopback HTTP and SDK fixtures. No site access, private inputs, data changes or paid calls.",
+  "paired_measurements": {
+    "unit": "Median milliseconds except explicit counts. Alternating baseline/candidate order. No production extrapolation.",
+    "browser": "5 pairs of new Chrome contexts at 390x844, no service worker, 16 KiB gzip segments at 90 ms, 1.2 s library/stats. Paint means visible recent item after two animation frames. FCP is the startup shell. First 2 pairs additionally withhold the document tail until settings is usable.",
+    "launch": {
+      "base_cold_paint": 1380,
+      "base_cold_fcp": 136,
+      "base_reload_paint": 1279,
+      "base_reload_fcp": 132,
+      "base_stall_paint": 12098.5,
+      "base_stall_fcp": 28.0,
+      "candidate_cold_paint": 1300,
+      "candidate_cold_fcp": 48,
+      "candidate_reload_paint": 1281,
+      "candidate_reload_fcp": 36,
+      "candidate_stall_paint": 3331.5,
+      "candidate_stall_fcp": 26.0
+    },
+    "queue_fixture": "6 pairs, 500 dismissed terminal jobs and one active. Count preference reads, not database queries. Wall time did not improve.",
+    "queue": {
+      "base_cold_paint": 139.5,
+      "base_cold_fcp": 44.0,
+      "base_cold_storageReads": 1001.0,
+      "candidate_cold_paint": 139.5,
+      "candidate_cold_fcp": 44.0,
+      "candidate_cold_storageReads": 2.0
+    },
+    "asgi": "4 pairs of median of 40 gzip GET / calls after 2 warmups. Identical baseline production HTML on both paths. No network.",
+    "baseline_warm_html_ms": [
+      14.6765,
+      14.424,
+      15.286,
+      14.254
+    ],
+    "candidate_warm_html_ms": [
+      0.297,
+      0.2925,
+      0.302,
+      0.301
+    ],
+    "cpu_fixture": "5 pairs, 800 character source windows on mixed Chinese and English strings of 200k and 2M characters, plus validation of a 208 item inventory. SHA256 prefixes of serialized output in keys.",
+    "cpu": {
+      "baseline_units200000_6640e65b": 3.882,
+      "baseline_units2000000_4537dcee": 100.792,
+      "baseline_inventory208_32cbbdeb": 27.972,
+      "candidate_units200000_6640e65b": 3.09,
+      "candidate_units2000000_4537dcee": 29.374,
+      "candidate_inventory208_32cbbdeb": 2.749
+    },
+    "summary_resume": "8 pairs, 208 synthetic obligations, matching timed out on the final 16. Same checkpoint engine, identical settings and simulated 40 ms per SDK dispatch. Baseline and candidate independently reviewed all 208 lines with 100% synthetic coverage.",
+    "baseline_resume": {
+      "match_dispatches": 13,
+      "review_dispatches": 1,
+      "median_ms": 419.4
+    },
+    "candidate_resume": {
+      "match_dispatches": 1,
+      "review_dispatches": 1,
+      "reused_covered": 192,
+      "median_ms": 115.3
+    },
+    "database": "Expected from code and SDK mocks. 50 new episodes including the selected entry go from 101 per-episode operations to one owner-scoped insert. 500 tasks with existing work in one account use 5 hint reads instead of 500 lookups. Missing hints and retry candidates still require individual checks.",
+    "refresh": {
+      "base": "e0f0946e after batch DB writes, before skipping stored details",
+      "fixture": "4 runs per revision. 50 synthetic episode links. 4ms artificial wait per detail. Same mock account, no external traffic. This isolates prefiltering, not production speed.",
+      "saved": [
+        50,
+        48,
+        0
+      ],
+      "base_detail_calls": [
+        50,
+        50,
+        50
+      ],
+      "candidate_detail_calls": [
+        0,
+        2,
+        50
+      ],
+      "base_median_ms": [
+        301.58,
+        296.64,
+        302.39
+      ],
+      "candidate_median_ms": [
+        3.47,
+        17.02,
+        304.66
+      ],
+      "newly_saved_both": [
+        0,
+        2,
+        50
+      ]
+    },
+    "worker": "Local Chrome and WebKit. Four unchanged reloads after installation, public compressed shell bytes per browser after the initial 200. Baseline 807676, candidate 0 with four conditional 304s. Only public cache entries, offline API read rejected."
+  },
+  "counterexamples": [
+    "An unchecked obligation among nine supported ones used to pass the ratio. Empty and all-context inventories could also pass. Recompute from unique material entries, block failed checks and contradictions and require complete accepted checkpoint IDs.",
+    "At 123003 and 123004 microseconds the millisecond timestamp tie let an old pending event overwrite success. All 120 orders of five distinct events now converge on the newest state.",
+    "A permanently active first page of 500 videos could hide the next one. Recovery now advances a cursor and cycles back. The property covers 1001 tasks.",
+    "Repeated library cursors could be returned to Load more and invalid limits could defeat the read cap. Terminate loops and normalize invalid saved parameters.",
+    "A body stylesheet initially overrode the Editorial skin during development. Restore head order before importing the program.",
+    "An unchanged 50-episode subscription still loaded 50 source detail pages before deduplication. Check saved IDs first, still count known entries toward the same page limit, and reuse the selected episode on initial subscription."
+  ],
+  "release_checks": {
+    "local": "2177 backend tests plus 7 separate loopback fixtures. 575 frontend tests. Vite production assets 196.9 KiB of 197.75 KiB budget.",
+    "browsers": "Sandboxed local Chrome and WebKit document startup, optional module failure, fonts, Classic and Editorial in light/dark at 390, 820 and 1440 with reload. Chrome network resilience, rollback and page loading. Inspected local 390px Classic dark dashboard and busy screenshots. No physical device test.",
+    "proofs": "python scripts/prove_processing_invariants.py with z3-solver 5.5.0.0. Nine negated predicates unsatisfiable under stated assumptions. Only the count comparison calls application code directly. These models do not certify source semantics, network behavior or the full program.",
+    "properties": [
+      "tests/test_release_properties.py",
+      "tests/test_summary_throughput_quality.py",
+      "web/tests/launch-properties.test.ts",
+      "tests/test_release_boundaries.py",
+      "scripts/stress_processing_invariants.py"
+    ],
+    "history": {
+      "first_parent": 566,
+      "keyword_matches": 275,
+      "keyword_matches_touching_tests_or_probes": 145,
+      "related_pull_requests": [
+        177,
+        182,
+        183,
+        186,
+        189,
+        193,
+        205,
+        209,
+        213,
+        214,
+        216,
+        220,
+        249,
+        253,
+        261,
+        263,
+        266,
+        267,
+        272,
+        274,
+        275,
+        276,
+        278,
+        279,
+        280,
+        283
+      ],
+      "keyword_matches_without_explicit_link": 263
+    },
+    "history_limits": "python scripts/audit_regression_history.py 9a0802e0 --unlinked. Keyword matches include non-bugs and miss some fixes. PR links trace related properties, not exhaustive conversion. Legacy integration and browser tests retained.",
+    "ci_and_deploy": "Record Continuous Testing and Deploy to Oracle Cloud results against the exact revisions in the associated PR. Local checks do not establish deployment or live model quality.",
+    "generated": "94 synthetic restart scenarios across 12 inventory sizes, 13010 independent source-line checks. Additional local Hypothesis stress run over 2510 inputs for Unicode, thresholds, gzip, timezone comparisons and shuffled upload bytes.",
+    "coverage_scope": "Compare git diff -U0 from 9a0802e0 to coverage.py --branch JSON. Count executed/missing lines and branch arcs with origin on an added line in the 17 changed application Python files. Exclude scripts, tests, deleted lines, frontend and seven separately run loopback fixtures. Execution is not a correctness proof.",
+    "test_isolation": "The startup/shutdown fixture owns independent thread pools. Running it against process-wide pools stopped the later video cancel/retry test. Reproduced and checked the original order after isolating the fixture.",
+    "changed_python_coverage": {
+      "lines_run": 352,
+      "lines_missed": 0,
+      "arcs_run": 172,
+      "arcs_missed": 0
+    }
+  },
+  "limits": "No blanket 100x speedup, reduction by half or complete historical defect and invariant proof. No stable warm reload improvement. No paid full episode. Retain the 90% coverage floor, independent grounding, cancellation, ownership and existing model limits.",
+  "rollback": "Revert the integrated change through CI. No schema changes. Extra checkpoint support is optional and ignored by the preceding reader."
+}

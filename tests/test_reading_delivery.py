@@ -315,7 +315,8 @@ def test_blocked_candidate_resumes_without_redrafting_or_streaming_partial_text(
         calls.append('draft')
         owner.generation_report.update(copy.deepcopy(saved_owner.generation_report))
         owner._quality_inventory=({'inventory_failed_batches':0,'failed_batches':0,
-                                    'terminal_provider_failure':False}, [])
+                                    'terminal_provider_failure':False},
+                                   [{'id':f'C{i}'} for i in range(10)])
         kwargs['progress'](20,'Unverified intermediate prose')
         return copy.deepcopy(edition)
     store=Store()

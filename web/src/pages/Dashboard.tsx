@@ -1,7 +1,7 @@
 import {useReadingPosition} from '../lib/reading'
 import {useAppearance} from '../lib/theme'
 import {detectContentPlatform as detectVideoPlatform} from '../lib/contentLinks'
-import { taskVisible } from "../lib/taskPreferences";
+import { taskVisible, useDismissedTasks } from "../lib/taskPreferences";
 const taskAction = async (
   action: "cancelTask" | "retryTask" | "dismissTask",
   job: import("../lib/api").ProcessingJob,
@@ -43,7 +43,7 @@ import {
   type Stats,
   type ProcessingJob,
 } from "../lib/api";
-import { useStore } from "../lib/store";
+import { useStore, updateTime } from "../lib/store";
 import { useWarmCache, getCache, setCache, CacheKeys } from "../lib/cache";
 import { useToast } from "../components/Toast";
 import NoteCard from "../components/NoteCard";
@@ -54,14 +54,6 @@ import { usePageTiming } from "../lib/pageTiming";
 
 const UPDATES_CACHE = "content-updates:v2";
 const DISMISSED_BEFORE = "content_updates_dismissed_before";
-// Keep database microseconds when filtering a response racing with dismissal.
-const updateTime = (value: string) => {
-  const fraction = (value.match(/\.(\d+)/)?.[1] || "").padEnd(6, "0");
-  return (
-    Date.parse(value.replace(/\.\d+/, "." + fraction.slice(0, 3))) * 1000 +
-    Number(fraction.slice(3, 6))
-  );
-};
 function unreadSnapshot(snapshot: ContentUpdates): ContentUpdates {
   const before = updateTime(getPreference(DISMISSED_BEFORE) || "");
   return Number.isFinite(before)
@@ -123,7 +115,8 @@ export default function Dashboard() {
   const checkingRef = useRef(false);
   const [overlay, setOverlay] = useState<"updates" | "history" | "">("");
   const { jobs, updateJob, videoTasks, uploadSessions } = useStore();
-  const uploading = uploadSessions.filter(s => !["success", "failed", "cancelled"].includes(s.phase) && (!s.taskId || !videoTasks.some(t => t.id === s.taskId))).length;
+  const videosById = useMemo(() => new Map(videoTasks.map(t => [t.id, t])), [videoTasks]);
+  const uploading = uploadSessions.filter(s => !["success", "failed", "cancelled"].includes(s.phase) && (!s.taskId || !videosById.has(s.taskId))).length;
   const { addToast } = useToast();
 
   const previousActive = useRef(new Set<string>());
@@ -217,55 +210,19 @@ export default function Dashboard() {
       }));
   }, [videoTasks]);
 
-  const [dismissalRevision, setDismissalRevision] = useState(0);
-  useEffect(() => {
-    const refresh = () => setDismissalRevision((n) => n + 1);
-    window.addEventListener("xyz:tasks-dismissed", refresh);
-    window.addEventListener("storage", refresh);
-    return () => {
-      window.removeEventListener("xyz:tasks-dismissed", refresh);
-      window.removeEventListener("storage", refresh);
-    };
-  }, []);
+  const dismissed = useDismissedTasks();
   const allQueueItems = useMemo(() => {
-    const activePodcasts = jobs
-      .filter(
-        (j) =>
-          j.status !== "completed" &&
-          j.status !== "failed" &&
-          j.status !== "cancelled",
-      )
-      .map((j) => ({ ...j, _kind: "podcast" as const }));
-    const donePodcasts = jobs
-      .filter(
-        (j) =>
-          (j.status === "completed" ||
-            j.status === "failed" ||
-            j.status === "cancelled"),
-      )
-      .map((j) => ({ ...j, _kind: "podcast" as const }));
-    const videoJobs = activeVideoJobs.map((j) => ({
-      ...j,
-      _kind: "video" as const,
-    }));
-    const doneVideos = recentlyDoneVideos.map((j) => ({
-      ...j,
-      _kind: "video" as const,
-    }));
-
+    const podcasts = jobs.map(job => ({ ...job, _kind: "podcast" as const }));
+    const videos = (job: ProcessingJob) => ({ ...job, _kind: "video" as const });
+    const done = (job: ProcessingJob) => ["completed", "failed", "cancelled"].includes(job.status);
     return [
-      ...activePodcasts,
-      ...videoJobs,
-      ...donePodcasts,
-      ...doneVideos,
-    ].filter(
-      (row) =>
-        taskVisible(row.status, row._kind + ":" + row.job_id,
-          row._kind === "video" ? videoTasks.find(t => t.id === row.job_id)?.task_dismissed : undefined),
-    );
-  }, [jobs, activeVideoJobs, recentlyDoneVideos, dismissalRevision]);
-
-
+      ...podcasts.filter(job => !done(job)),
+      ...activeVideoJobs.map(videos),
+      ...podcasts.filter(done),
+      ...recentlyDoneVideos.map(videos),
+    ].filter(row => taskVisible(row.status, row._kind + ":" + row.job_id,
+      row._kind === "video" ? videosById.get(row.job_id)?.task_dismissed : undefined, dismissed));
+  }, [jobs, activeVideoJobs, recentlyDoneVideos, videosById, dismissed]);
 
   useEffect(() => {
     mounted.current = true;
@@ -498,7 +455,7 @@ export default function Dashboard() {
   function renderTask(item: (typeof allQueueItems)[number]) {
     const isVideo = item._kind === "video";
     const source = isVideo
-      ? videoTasks.find((task) => task.id === item.job_id)
+      ? videosById.get(item.job_id)
       : undefined;
     const done = ["completed", "success"].includes(item.status);
     const link = done

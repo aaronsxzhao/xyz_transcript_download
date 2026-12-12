@@ -69,13 +69,22 @@ function normalizeVideoTask(task: VideoTask): VideoTask {
   return task
 }
 
+// Keep database microseconds when filtering a response racing with dismissal.
+export const updateTime = (value: string) => {
+  const fraction = (value.match(/\.(\d+)/)?.[1] || "").padEnd(6, "0");
+  return (
+    Date.parse(value.replace(/\.\d+/, "." + fraction.slice(0, 3))) * 1000 +
+    Number(fraction.slice(3, 6))
+  );
+};
+
 /** Merge websocket/store snapshot with a server fetch (e.g. list poll). Keeps fresher progress when API lags. */
 export function mergeVideoTaskPair(existing: VideoTask | undefined, incoming: VideoTask): VideoTask {
   const normalizedIncoming = normalizeVideoTask(incoming)
   if (!existing) return normalizedIncoming
 
-  const existingUpdatedAt = Date.parse(existing.updated_at || existing.created_at || '') || 0
-  const incomingUpdatedAt = Date.parse(normalizedIncoming.updated_at || normalizedIncoming.created_at || '') || 0
+  const existingUpdatedAt = updateTime(existing.updated_at || existing.created_at || '') || 0
+  const incomingUpdatedAt = updateTime(normalizedIncoming.updated_at || normalizedIncoming.created_at || '') || 0
   if(normalizedIncoming.client_pending && !existing.client_pending && existing.status!=='discovered')return existing
   const keepExistingProgress = !existing.client_pending && incomingUpdatedAt < existingUpdatedAt
   const {client_pending:_,...confirmedExisting}=existing

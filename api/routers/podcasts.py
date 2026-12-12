@@ -1,5 +1,6 @@
 """Podcast management endpoints."""
 import asyncio
+from asyncio import to_thread as run_sync
 import json
 import shutil
 import subprocess
@@ -39,12 +40,6 @@ logger = get_logger("podcasts")
 router = APIRouter()
 LOCAL_AUDIO_CHUNK_DIR = LOCAL_AUDIO_DIR / "_chunks"
 LOCAL_AUDIO_CHUNK_DIR.mkdir(parents=True, exist_ok=True)
-
-
-async def run_sync(func, *args):
-    """Run a synchronous function in executor to avoid blocking event loop."""
-    loop = asyncio.get_event_loop()
-    return await loop.run_in_executor(None, func, *args)
 
 
 async def _fetch_source_episodes(fetcher):
@@ -525,20 +520,12 @@ async def _add_apple_podcast(url: str, db) -> PodcastResponse:
     if podcast_id is None:
         raise HTTPException(status_code=409, detail="Podcast subscription was not saved. Refresh your subscriptions and retry.")
     
-    def save_episodes():
-        for ep in episodes:
-            db.add_episode(
-                eid=ep.eid, pid=ep.pid, podcast_id=podcast_id,
-                title=ep.title, description=ep.description,
-                duration=ep.duration, pub_date=ep.pub_date,
-                audio_url=ep.audio_url,
-            )
-    await run_sync(save_episodes)
-    
+    added = await run_sync(db.add_feed_episodes, podcast_id, podcast.pid, episodes, prechecked=True)
+
     return PodcastResponse(
         pid=podcast.pid, title=podcast.title, author=podcast.author,
         description=podcast.description, cover_url=podcast.cover_url,
-        episode_count=len(episodes), summarized_count=0,
+        episode_count=len(added), summarized_count=0,
         platform="apple", feed_url=podcast.feed_url,
     )
 
@@ -552,7 +539,7 @@ async def _add_xyz_podcast(url: str, db) -> PodcastResponse:
     
     if is_episode_url:
         episode = await run_sync(client.get_episode_by_share_url, url)
-        if not episode:
+        if not episode or not episode.eid:
             raise HTTPException(status_code=404, detail="Could not fetch episode from URL")
         pid = episode.pid
         if not pid:
@@ -560,7 +547,7 @@ async def _add_xyz_podcast(url: str, db) -> PodcastResponse:
         if not pid:
             raise HTTPException(status_code=400, detail="Could not find parent podcast for this episode")
         podcast = await run_sync(client.get_podcast, pid)
-        if not podcast:
+        if not podcast or podcast.pid != pid:
             raise HTTPException(status_code=404, detail="Could not fetch parent podcast")
     else:
         episode = None
@@ -573,10 +560,9 @@ async def _add_xyz_podcast(url: str, db) -> PodcastResponse:
         raise HTTPException(status_code=400, detail="Already subscribed to this podcast")
 
     def fetch_episodes():
-        return client.get_episodes_from_page(podcast.pid, limit=50, strict=True)
+        return client.get_episodes_from_page(podcast.pid, limit=50, strict=True, selected=episode)
     episodes = await _fetch_source_episodes(fetch_episodes)
-    episode_count = len(episodes)
-    
+
     def save_podcast():
         return db.add_podcast(
             podcast.pid, podcast.title, podcast.author,
@@ -587,33 +573,14 @@ async def _add_xyz_podcast(url: str, db) -> PodcastResponse:
     if podcast_id is None:
         raise HTTPException(status_code=409, detail="Podcast subscription was not saved. Refresh your subscriptions and retry.")
     
-    def save_episodes():
-        for ep in episodes:
-            db.add_episode(
-                eid=ep.eid, pid=ep.pid, podcast_id=podcast_id,
-                title=ep.title, description=ep.description,
-                duration=ep.duration, pub_date=ep.pub_date,
-                audio_url=ep.audio_url,
-            )
-    await run_sync(save_episodes)
-    
-    if is_episode_url and episode:
-        episode_eids = {ep.eid for ep in episodes}
-        if episode.eid not in episode_eids:
-            def save_original_episode():
-                db.add_episode(
-                    eid=episode.eid, pid=episode.pid or podcast.pid,
-                    podcast_id=podcast_id, title=episode.title,
-                    description=episode.description, duration=episode.duration,
-                    pub_date=episode.pub_date, audio_url=episode.audio_url,
-                )
-            await run_sync(save_original_episode)
-            episode_count += 1
-    
+    # A shared episode can be older than the first feed page.
+    rows = [*episodes, episode] if episode else episodes
+    added = await run_sync(db.add_feed_episodes, podcast_id, podcast.pid, rows, prechecked=True)
+
     return PodcastResponse(
         pid=podcast.pid, title=podcast.title, author=podcast.author,
         description=podcast.description, cover_url=podcast.cover_url,
-        episode_count=episode_count, summarized_count=0,
+        episode_count=len(added), summarized_count=0,
         platform="xiaoyuzhou",
     )
 
@@ -749,6 +716,7 @@ async def refresh_podcast_episodes(pid: str, user: Optional[User] = Depends(get_
         def fetch_episodes():
             return get_episodes_from_feed(feed_url, pid, limit=50, strict=True)
         episodes = await _fetch_source_episodes(fetch_episodes)
+        total = len(episodes)
     elif platform == 'xiaoyuzhou':
         from xyz_client import get_client
         client = get_client()
@@ -757,32 +725,14 @@ async def refresh_podcast_episodes(pid: str, user: Optional[User] = Depends(get_
             if fresh_info and fresh_info.cover_url:
                 await run_sync(db.update_podcast_cover, pid, fresh_info.cover_url)
         def fetch_episodes():
-            return client.get_episodes_from_page(pid, limit=50, strict=True)
-        episodes = await _fetch_source_episodes(fetch_episodes)
+            return client.scan_episode_page(pid, limit=50, existing_ids=db.saved_feed_ids)
+        episodes, total = await _fetch_source_episodes(fetch_episodes)
     else:
         raise HTTPException(status_code=400, detail="This podcast source does not support automatic episode refresh.")
     
-    def save_new_episodes():
-        new_count = 0
-        for ep in episodes:
-            existing = db.get_episode(ep.eid)
-            if not existing:
-                db.add_episode(
-                    eid=ep.eid,
-                    pid=ep.pid or pid,
-                    podcast_id=podcast.id,
-                    title=ep.title,
-                    description=ep.description,
-                    duration=ep.duration,
-                    pub_date=ep.pub_date,
-                    audio_url=ep.audio_url,
-                )
-                new_count += 1
-        return new_count
-    
-    new_count = await run_sync(save_new_episodes)
-    
-    return {"message": f"Found {new_count} new episodes", "total": len(episodes), 'new_episodes':new_count}
+    added = await run_sync(db.add_feed_episodes, podcast.id, pid, episodes, prechecked=platform == 'xiaoyuzhou')
+    new_count = len(added)
+    return {"message": f"Found {new_count} new episodes", "total": total, 'new_episodes':new_count}
 
 
 @router.post("/import-subscriptions", response_model=ImportSubscriptionsResponse)
@@ -872,20 +822,8 @@ async def import_user_subscriptions(
             if podcast_id is None:
                 raise RuntimeError("Podcast subscription was not saved")
             
-            def save_episodes():
-                for ep in episodes:
-                    db.add_episode(
-                        eid=ep.eid,
-                        pid=ep.pid,
-                        podcast_id=podcast_id,
-                        title=ep.title,
-                        description=ep.description,
-                        duration=ep.duration,
-                        pub_date=ep.pub_date,
-                        audio_url=ep.audio_url,
-                    )
-            await run_sync(save_episodes)
-            
+            await run_sync(db.add_feed_episodes, podcast_id, podcast.pid, episodes, prechecked=True)
+
             newly_added += 1
             imported_names.append(podcast.title)
             logger.info(f"Imported podcast: {podcast.title} ({len(episodes)} episodes)")

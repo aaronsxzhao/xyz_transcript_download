@@ -8,11 +8,10 @@ import {
   cancelTask,
   retryTask,
   dismissTask,
-  dismissedTasks,
 } from "../lib/taskActions";
 import { useDialog } from "../lib/reading";
 import ProcessingProgress from "./ProcessingProgress";
-import { taskVisible } from "../lib/taskPreferences";
+import { taskVisible, useDismissedTasks } from "../lib/taskPreferences";
 import { taskGroup } from "./TaskStatus";
 import UploadSessionItem from "./UploadSessionItem";
 export default function ProcessingPanel() {
@@ -24,16 +23,7 @@ export default function ProcessingPanel() {
   const [open, setOpen] = useState(false);
   // Reveal the destination even when a task link opens the current route again.
   useEffect(() => setOpen(false), [locationKey]);
-  const [, setDismissed] = useState<string[]>(dismissedTasks);
-  useEffect(() => {
-    const sync = () => setDismissed(dismissedTasks());
-    window.addEventListener("xyz:tasks-dismissed", sync);
-    window.addEventListener("storage", sync);
-    return () => {
-      window.removeEventListener("xyz:tasks-dismissed", sync);
-      window.removeEventListener("storage", sync);
-    };
-  }, []);
+  const dismissed = useDismissedTasks();
   const dialogRef = useDialog(open, () => setOpen(false));
   const rows = [
     ...jobs.map((job) => ({ ...job, kind: "podcast" as const, platform: '', sourceUrl: '', createdAt: '', task_dismissed: undefined as boolean | undefined })),
@@ -54,7 +44,7 @@ export default function ProcessingPanel() {
         createdAt: t.created_at,
         kind: "video" as const,
       })),
-  ].filter(row => taskVisible(row.status, row.kind + ":" + row.job_id, row.task_dismissed));
+  ].filter(row => taskVisible(row.status, row.kind + ":" + row.job_id, row.task_dismissed, dismissed));
   const taskIds = new Set(videoTasks.map(task => task.id));
   const uploads = uploadSessions.filter(session => !session.taskId || !taskIds.has(session.taskId));
   const running =

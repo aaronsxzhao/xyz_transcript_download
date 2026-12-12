@@ -147,7 +147,7 @@ def test_segmented_video_failure_never_delivers_raw_source_as_finished_notes():
     from summary_errors import SummaryOutputError
     with patch('transcript_reading.call_json',side_effect=response), \
          patch('coverage_ledger.build_inventory',return_value=({},[])), \
-         patch('coverage_ledger.audit',return_value={'status':'model_reviewed'}), \
+         patch('coverage_ledger.audit',return_value={'status':'model_reviewed', 'items':[{'id':'C1','status':'covered','paragraph_ids':['P1']}]}), \
          patch('reading_delivery.repair_unsupported',side_effect=TimeoutError('Synthetic outage')):
         with pytest.raises(SummaryOutputError) as error:
             summarizer.generate_note('Title','Original source.\n'*150)

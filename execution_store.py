@@ -8,6 +8,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+CHECKPOINT_MAX_BYTES = 1_000_000
+
+
 def enabled():
     from config import USE_SUPABASE
     return os.environ.get('PROCESSING_DURABLE_QUEUE','1' if USE_SUPABASE else '0')=='1'
@@ -62,10 +65,40 @@ class Store:
 
     def latest(self,owner,kind,task):
         if self.cloud:
-            rows=self.client.table('processing_work').select('*').eq('user_id',owner).eq('kind',kind).eq('task_id',task).order('created_at',desc=True).limit(1).execute().data or []
+            rows=self.client.table('processing_work').select('*').eq('user_id',owner).eq('kind',kind).eq('task_id',task).order('created_at',desc=True).order('id',desc=True).limit(1).execute().data or []
             return rows[0] if rows else None
         with self.connection() as db:
-            return self.row(db.execute('select * from processing_work where user_id=? and kind=? and task_id=? order by created_at desc limit 1',(owner or 'local',kind,task)).fetchone())
+            return self.row(db.execute('select * from processing_work where user_id=? and kind=? and task_id=? order by created_at desc,id desc limit 1',(owner or 'local',kind,task)).fetchone())
+
+    def recovery_records(self, kind, keys):
+        """Positive hints only. Recheck before *any* recovery mutation.
+
+        Read a bounded page per owner and group. A long retry history can evict
+        another ID from the page. A missing hint never proves a task is orphaned.
+        """
+        grouped = {}
+        for owner, task in keys:
+            if owner or not self.cloud:
+                grouped.setdefault(owner, set()).add(task)
+        hints = {}
+        for owner, tasks in grouped.items():
+            task_ids = sorted(tasks)
+            for start in range(0, len(task_ids), 100):
+                batch = task_ids[start:start + 100]
+                if self.cloud:
+                    rows = (self.client.table('processing_work').select('task_id,state,updated_at')
+                            .eq('user_id', owner).eq('kind', kind).in_('task_id', batch)
+                            .order('created_at', desc=True).order('id', desc=True).limit(500).execute().data)
+                else:
+                    with self.connection() as db:
+                        rows = db.execute(
+                            "select task_id,state,updated_at from processing_work "
+                            "where user_id=? and kind=? and task_id in (" + ','.join('?' for _ in batch) +
+                            ") order by created_at desc,id desc limit 500", (owner or 'local', kind, *batch)
+                        ).fetchall()
+                for row in rows:
+                    hints.setdefault((owner, row['task_id']), dict(row))
+        return hints
 
     def enqueue(self,owner,kind,task,source,payload):
         if self.cloud:
@@ -155,7 +188,7 @@ class Store:
     def put_checkpoint(self,owner,source,stage,key,result):
         try:
             raw=json.dumps(result,ensure_ascii=False)
-            if len(raw.encode())>1000000:return
+            if len(raw.encode()) > CHECKPOINT_MAX_BYTES: return
             if self.cloud:
                 self.client.table('processing_checkpoints').upsert({'user_id':owner,'source_id':source,'stage':stage,'fingerprint':key,'result':result},on_conflict='user_id,source_id,stage,fingerprint').execute()
             else:

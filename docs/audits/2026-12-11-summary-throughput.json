@@ -1,0 +1,83 @@
+{
+  "date_beijing": "2026-12-11",
+  "baseline_revision": "f5b6f5de846be52f209873ccca1b85ce86127333",
+  "production_discovery": {
+    "method": "Read-only aggregates from Supabase terminal processing-work receipts. Summary generation time excludes import and transcription. Historical stage calls count editor operations, including retries where instrumented. A stage's cumulative time can include parallel calls.",
+    "since_utc": "2026-11-20",
+    "tasks": 21,
+    "podcast": {
+      "completed": 1,
+      "completed_summary_seconds": 3175.4,
+      "completed_final_coverage_rounded": 0.995,
+      "completed_match_calls": 53,
+      "completed_inventory_calls": 37,
+      "failed": 1,
+      "failed_summary_seconds": 1008.3,
+      "failed_inventory_calls": 39,
+      "failed_inventory_batches": 3,
+      "failed_before_draft": true
+    },
+    "video": {
+      "completed": 16,
+      "completed_with_summary_receipts": 13,
+      "completed_summary_p50_seconds": 429.9,
+      "completed_summary_p90_seconds": 1819.3,
+      "completed_match_calls": 183,
+      "completed_inventory_calls": 159,
+      "failed": 3,
+      "failed_with_final_coverage": 0
+    },
+    "interpretation": "The observed failures do not establish provider context rejection as their cause. Aggregate lookup found no linked candidate failure receipts in this window. The production cohort was not a candidate-version comparison."
+  },
+  "synthetic_regressions": [
+    {
+      "condition": "208 items with one match batch failing after 192 positives",
+      "change": "Resume exact positive evidence for unchanged statements, original source, model settings and supporting chapter. Older checkpoints remain readable. The draft keeps its existing size budget. A fresh independent review still checks all source lines on delivery.",
+      "baseline_resume_match_calls": 13,
+      "candidate_resume_match_calls": 1,
+      "candidate_reused_items": 192,
+      "candidate_coverage": 1.0
+    },
+    {
+      "condition": "13 changed supports distributed across 13 batches of a 208-item inventory",
+      "change": "Gather changed items before applying the existing 16-item maximum batch size.",
+      "baseline_match_calls": 13,
+      "candidate_match_calls": 1,
+      "baseline_and_candidate_covered_items": 208,
+      "candidate_reused_items": 195,
+      "latency_control": {
+        "replicates_per_version": 8,
+        "order": "Alternating",
+        "simulated_delay_per_call_ms": 40,
+        "baseline_median_ms": 327.9,
+        "candidate_median_ms": 52.3,
+        "scope": "One matching round on synthetic input"
+      }
+    },
+    {
+      "condition": "An explicit model context rejection",
+      "change": "Split only the rejected inventory request into two independently validated subsets, with adjacent evidence kept out of the primary range. Reuse the supported final-review partitioning after the first capacity rejection on the same candidate.",
+      "inventory": "All source lines reviewed and accepted when both halves pass. A missing source receipt in one half blocks coverage.",
+      "baseline_review_calls_including_capacity_rejections": 6,
+      "candidate_review_calls_including_capacity_rejections": 5
+    },
+    {
+      "condition": "A proposed addition introduces a contradiction or alone appears to resolve an existing one",
+      "change": "Reject newly contradictory prose after a bounded independent check. An existing contradiction stays blocking pending a targeted source correction.",
+      "controls": "A supported novel addition is still accepted. A new unsupported contradiction blocks the proposed change. An accepted unrelated repair does not clear a detected contradiction."
+    }
+  ],
+  "accounting": "Model editor receipts now distinguish SDK HTTP dispatch attempts, logical editor calls, successful checkpoint hits and per-phase elapsed time. Phase labels include final source and repair-delta reviews. A dispatch attempt is not a provider billing receipt.",
+  "gates": {
+    "material_coverage_threshold": 0.90,
+    "independent_source_review": "Required",
+    "model_call_limits": "Unchanged",
+    "paid_provider_calls_this_audit": 0
+  },
+  "validation": {
+    "backend": "Full local Python suite; seven loopback fixtures run separately",
+    "frontend": "84 Vitest files, 567 tests, production build; initial compressed document and external assets 197.7 KiB",
+    "ci": "Use the Continuous Testing pull request run for the exact revision",
+    "production": "Existing receipts inspected. Candidate episode acceptance, real quality and end-to-end speed are unmeasured. No production rollout in this audit."
+  }
+}

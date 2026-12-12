@@ -115,15 +115,18 @@ def split_source(text, limit=SOURCE_CHUNK_CHARS):
     if limit < 1:
         raise ValueError("Source limit must be positive")
     chunks = []
-    while text:
-        end = min(limit, len(text))
-        if end < len(text):
-            boundaries = [m.end() for m in re.finditer(r"[。！？!?\n]|\.\s", text[:end])
-                          if m.end() >= end // 2]
-            if boundaries:
-                end = boundaries[-1]
-        chunks.append(text[:end])
-        text = text[end:]
+    start = 0
+    while start < len(text):
+        # Slice at most one window. Copying the whole unconsumed suffix on
+        # every iteration made a long unbroken transcript quadratic.
+        window = text[start:start + limit]
+        end = len(window)
+        if start + end < len(text):
+            for match in re.finditer(r"[。！？!?\n]|\.\s", window):
+                if match.end() >= limit // 2:
+                    end = match.end()
+        chunks.append(window[:end])
+        start += end
     return chunks
 
 

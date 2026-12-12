@@ -27,6 +27,9 @@ const payload = JSON.stringify(program.modules).replace(/</g,'\\u003c')
 const recoveryPath = '/assets/startup-program-' + createHash('sha256').update(payload).digest('hex').slice(0,16) + '.js'
 const loader = await minify('document-loader.js', `
 (function(){
+  // Vite installs optional skins in the head. Restore the original cascade
+  // before any dynamic import, even when a skin preload is already cached.
+  document.head.append(...document.querySelectorAll('[data-inlined-style],[data-app-style]'));
   var started=false,entry=${JSON.stringify(program.entry)},timer,controller;
   window.__xyzDocumentStart=function(source){
     if(started || typeof source[entry]!=='string')return;
@@ -39,7 +42,10 @@ const loader = await minify('document-loader.js', `
     var map=document.createElement('script');map.type='importmap';map.textContent=JSON.stringify({imports:imports});document.head.appendChild(map);
     import(entry).catch(function(error){console.error('Application startup failed',error);window.__xyzEntryFailed=true;window.dispatchEvent(new Event('xyz:entry-error'))});
   };
-  timer=setTimeout(function(){if(started)return;controller=new AbortController();var timeout=setTimeout(function(){controller.abort()},15000);fetch(${JSON.stringify(recoveryPath)},{credentials:'omit',signal:controller.signal}).then(function(response){if(!response.ok)throw Error('Startup recovery unavailable');return response.json()}).then(window.__xyzDocumentStart).catch(function(){}).finally(function(){clearTimeout(timeout)})},12000);
+  // Give a progressing slow transfer time to complete. On normal links race
+  // one credentials-free copy sooner if the inline program is still missing.
+  var delay=Math.min(12000,Math.max(3200,3600/(navigator.connection?.downlink||1.5)));
+  timer=setTimeout(function(){if(started)return;controller=new AbortController();var timeout=setTimeout(function(){controller.abort()},15000);fetch(${JSON.stringify(recoveryPath)},{credentials:'omit',signal:controller.signal}).then(function(response){if(!response.ok)throw Error('Startup recovery unavailable');return response.json()}).then(window.__xyzDocumentStart).catch(function(){}).finally(function(){clearTimeout(timeout)})},delay);
 })()`)
 if (loader.errors?.length) throw new Error('Document loader minification failed')
 const setup = `<script data-document-program data-cfasync="false">window.__xyzDocumentStart(${payload})</script>`
@@ -56,10 +62,16 @@ html = html.replace('</body>',()=>`<script data-entry="${program.entry}" data-cf
 const startup = await minify('startup.js', readFileSync(new URL('../src/startup.js', import.meta.url), 'utf8'))
 if (startup.errors?.length) throw new Error('Startup script minification failed')
 html = html.replace('<!-- xyz-startup -->', () => '<script data-cfasync="false">' + startup.code + '</script>')
+// Let the public navigation and authenticated reads start in the first
+// packet. The base cascade must still precede program and skin installation.
+let baseStyles = ''
 // Keep a disabled stylesheet marker: Vite detects links, not inline styles.
 // Without it, a lazy component re-adds base CSS after the selected skin.
-html = html.replace(/<link rel="stylesheet"[^>]*href="(\/assets\/[^\"]+\.css)"[^>]*>/g, (_, href) =>
-  `<link rel="stylesheet" href="${href}" disabled data-inlined-style><style data-app-style data-asset="${href}">${readFileSync(new URL('../dist' + href, import.meta.url),'utf8')}</style>`)
+html = html.replace(/<link rel="stylesheet"[^>]*href="(\/assets\/[^\"]+\.css)"[^>]*>/g, (_, href) => {
+  baseStyles += `<link rel="stylesheet" href="${href}" disabled data-inlined-style><style data-app-style data-asset="${href}">${readFileSync(new URL('../dist' + href, import.meta.url),'utf8')}</style>`
+  return ''
+})
+html = html.replace('<script data-entry=', () => baseStyles + '<script data-entry=')
 html = html.replace(/<script type="module"([^>]+)>/g, '<script type="module"$1 onerror="window.__xyzEntryFailed=true;window.dispatchEvent(new Event(\'xyz:entry-error\'))">')
 html = html.replace(/^[ \t]+$/gm,'')
 writeFileSync(new URL('index.html', root), html)
