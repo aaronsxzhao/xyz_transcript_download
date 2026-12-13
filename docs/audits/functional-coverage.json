@@ -1943,6 +1943,13 @@
       "report": "docs/audits/2026-12-13-launch-performance.json",
       "result": "Local paired measurements, property and bounded integration checks passed. See PR for CI and deployment.",
       "limitations": "No blanket 100x speedup, reduction by half or complete historical defect and invariant proof. No stable warm reload improvement. No paid full episode. Retain the 90% coverage floor, independent grounding, cancellation, ownership and existing model limits."
+    },
+    {
+      "id": "2026-12-13-repository-operations",
+      "scope": "GitHub CI, scheduled checks, alert delivery and post-deployment diagnostics",
+      "report": "docs/audits/2026-12-13-repository-operations.json",
+      "result": "Recovered an expired read-only check credential and verified the local workflow decisions. See the linked change for release evidence.",
+      "limitations": "The two scheduling opportunities share GitHub infrastructure. No product or model behavior is inferred from CI."
     }
   ],
   "user_authorization_updates": [

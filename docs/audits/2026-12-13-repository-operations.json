@@ -1,0 +1,20 @@
+{
+  "base": "52910f82f63b73b924ff6b270d0501053804b6d3",
+  "date_beijing": "2026-12-13",
+  "historical_evidence": {
+    "superseded_draft": 281,
+    "integrated_by": 284,
+    "denied_issue_creation_run": 47386281140,
+    "diagnostic_failures": [47666475145, 48278859069, 48812794799, 48996452819, 49006738206],
+    "diagnostic_status_counts": {"401": 40},
+    "scheduled_continuous_testing_2026_12_06_through_12_beijing": {"nominal_slots": 336, "observed_runs": 15},
+    "limits": "GitHub history does not identify a reason for each missing trigger."
+  },
+  "checks": {
+    "local": "Run tests/test_repository_operations.py with the deployment, diagnostic, scoped access and obsolete-build tests. The Node fixtures use the actual inline actions. HTTP is stubbed.",
+    "ci": "Verify the full PR suite and CodeQL results for the submitted commit.",
+    "production": "Verify the exact release revision in the deployment workflow, then require eight authorized JSON checks and a successful alert delivery drill. Record run IDs on the PR.",
+    "separation": "Clock decisions, skipped checks, delivery drills and real scheduled test starts are distinct."
+  },
+  "rollback": "Revert both workflow files together. Restore any retired branch only from its verified tip if the name is still free. Never restore an expired diagnostic credential."
+}
