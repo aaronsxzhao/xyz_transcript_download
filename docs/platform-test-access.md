@@ -44,6 +44,35 @@ Rollback: revert application auth dispatch and diagnostic workflow together; kee
 registry inaccessible to public roles and revoke issued tokens. No content data migration
 or history changes are involved.
 
+## Scheduled monitoring and rotation
+
+For routine deployment checks, register only `content:read` for the existing
+dedicated test owner. The general-purpose generator lists additional scopes.
+Omit those scopes from this registration. Keep the expiry within 90 days.
+Set the Actions variable `PLATFORM_TEST_TOKEN_EXPIRES_AT` to the corresponding
+UTC timestamp. Verify all eight JSON responses in the existing post-deploy
+diagnostics before retiring the prior registration. Never paste a credential
+or API response body into a ticket.
+
+The repository operations workflow checks expiry even when a test run is
+unnecessary. A missing, invalid, expired or soon-to-expire date (14 days) opens
+one bot-owned issue. Close it after confirming the new date and a successful
+diagnostic run. An expiry warning alone cannot detect early revocation.
+
+The primary checks are scheduled at minutes 07 and 37 UTC. Minutes 22 and 52
+provide a second opportunity in the same half-hour. Both use GitHub Actions.
+Count started `Run Tests` jobs to measure coverage. Skipped jobs and manual
+delivery exercises do not count. A gap of at least 65 minutes raises an issue
+on the next tick. If both events are absent, no job can report the gap until
+GitHub resumes delivery. Manual execution of Repository operations checks
+the clock and can test issue delivery without starting a production probe.
+Scheduled health failures now fail the summary. The alert job only publishes
+a run link, an incident category and the observation time.
+
+To roll back the scheduler, revert the two workflow changes together so the
+original schedule and its test entry point stay paired. Keep read-only credentials
+and security scanning independent of the scheduler rollback.
+
 ## Evidence, 2026-11-03
 
 The workspace proxy rejects CONNECT to youtube.com, www.youtube.com, youtu.be,
