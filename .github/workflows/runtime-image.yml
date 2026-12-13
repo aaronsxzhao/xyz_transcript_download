@@ -1,0 +1,58 @@
+name: Verify ARM runtime image
+
+on:
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'requirements-cloud.txt'
+      - 'web/package*.json'
+      - 'web/scripts/**'
+      - '.github/workflows/deploy-oracle.yml'
+      - '.github/workflows/runtime-image.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    name: Native ARM runtime
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify native ARM runner
+        run: test "$(uname -m)" = aarch64
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify deployment tools without cloud credentials
+        run: |
+          python -m pip install oci-cli
+          oci --version
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the production Dockerfile without publishing
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64
+          load: true
+          push: false
+          tags: xyz-runtime:check
+          build-args: |
+            APP_REVISION=${{ github.sha }}
+      - name: Verify the packaged browser and application offline
+        run: |
+          docker run --rm --network none -i --entrypoint python xyz-runtime:check - <<'PY'
+          import os
+          import platform
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+          from api.passwords import validate_new_password
+          assert platform.machine() == "aarch64"
+          assert Path("web/dist/index.html").is_file()
+          with sync_playwright() as runtime:
+              assert os.access(runtime.chromium.executable_path, os.X_OK)
+          PY

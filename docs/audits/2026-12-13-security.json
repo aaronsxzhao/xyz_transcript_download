@@ -39,5 +39,12 @@
     "remaining_at_that_revision": "Two build-time JavaScript findings. Pass validated theme asset names as HTML data attributes using parse5. The executable bootstrap now stays independent of manifest values.",
     "local_verification": "580 frontend tests, 4 server bootstrap tests and the production build passed at 197.4 KiB. Sandboxed Chrome with blocked external URLs passed appearance, reload and fallback checks at 390 and 1440 px.",
     "release_evidence": "Verify all three analyses on the resulting main SHA and re-read the original alert IDs after merge. The linked release PR holds final evidence."
+  },
+  "release_recovery": {
+    "run": 49085964008,
+    "incident": 292,
+    "observation": "The first production build stopped after five QEMU illegal-instruction failures while installing Chromium. It never started a drain or restarted production. Cleanup attempted to invoke the unavailable OCI CLI.",
+    "remediation": "Build on a native ARM64 runner. Validate the production Dockerfile and packaged browser without publishing on PRs. Skip cleanup if drain was never attempted. Keep cleanup for partial drain failures and keep the rollback and exact revision checks.",
+    "history": "The old quote and screenshot workflows were triggered by permission changes and cancelled before either restore step ran."
   }
 }
