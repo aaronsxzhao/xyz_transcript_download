@@ -130,6 +130,20 @@ def test_model_error_types_are_fixed_labels_only():
     assert 'secret-value' not in str(report)
 
 
+def test_release_helpers_import_without_cloud_or_application_packages():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    # run_path uses a non-main name, so neither drain nor health I/O can run.
+    subprocess.run(
+        [sys.executable, "-I", "-S", "-c",
+         "import runpy; runpy.run_path('scripts/drain_processing.py'); "
+         "runpy.run_path('scripts/verify_deployment.py')"],
+        cwd=Path(__file__).resolve().parents[1], check=True, timeout=15,
+    )
+
+
 def test_anonymous_health_clients_require_the_same_live_revision(monkeypatch, capsys):
     import json
     from pathlib import Path
@@ -157,7 +171,7 @@ def test_anonymous_health_clients_require_the_same_live_revision(monkeypatch, ca
         seen.append("curl")
         return SimpleNamespace(returncode=0, stdout="200")
 
-    monkeypatch.setattr(diagnostics.httpx, "stream", stream)
+    monkeypatch.setattr(httpx, "stream", stream)
     monkeypatch.setattr(diagnostics.subprocess, "run", curl)
     assert diagnostics.probe_public_api(revision)
     assert seen == ["python", "curl"]
@@ -189,7 +203,7 @@ def test_python_denial_fails_diagnostics_even_if_curl_passes(monkeypatch, capsys
     def denied(*args, **kwargs):
         yield httpx.Response(403, text="error code: 1010 private-data")
 
-    monkeypatch.setattr(diagnostics.httpx, "stream", denied)
+    monkeypatch.setattr(httpx, "stream", denied)
     assert diagnostics.main() == 1
     assert len(others) == 3
     output = capsys.readouterr().out
@@ -199,12 +213,12 @@ def test_python_denial_fails_diagnostics_even_if_curl_passes(monkeypatch, capsys
     }
     for data in (b'{}', b'invalid', b'{"status":"ok","revision":"unknown"}',
                  b'{"status":"error"}', b' ' * 8200):
-        monkeypatch.setattr(diagnostics.httpx, "stream", lambda *args, **kw: nullcontext(httpx.Response(200, content=data)))
+        monkeypatch.setattr(httpx, "stream", lambda *args, **kw: nullcontext(httpx.Response(200, content=data)))
         assert diagnostics.main() == 1
 
     def timeout(*args, **kwargs):
         raise httpx.ReadTimeout("private-data")
 
-    monkeypatch.setattr(diagnostics.httpx, "stream", timeout)
+    monkeypatch.setattr(httpx, "stream", timeout)
     assert diagnostics.main() == 1
     assert "private-data" not in capsys.readouterr().out

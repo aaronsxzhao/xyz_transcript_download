@@ -8,8 +8,6 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-import httpx
-
 
 def safe_youtube_reports(text: str) -> list:
     reports = []
@@ -120,6 +118,10 @@ def safe_health(data: bytes) -> dict:
 
 
 def _python_health(url: str) -> dict:
+    # The release runner imports oci_json with only the standard library.
+    # HTTPX is installed on the diagnostics runner, not the release runner.
+    import httpx
+
     # Identify the monitor explicitly. The edge rejects urllib's default client
     # signature (1010). Keep the request anonymous, with TLS checks enabled.
     headers = {
