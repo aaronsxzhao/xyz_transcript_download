@@ -138,34 +138,41 @@ jobs:
               if (env.GAP === 'true') incidents.push('Scheduled checks missed their window')
               if (env.EXPIRY === 'true') incidents.push('Rotate the read-only diagnostics credential')
             }
-            async function upsert(incident) {
+            async function upsert(incident, expected) {
               const title = '[Operations] ' + incident
               const marker = '<!-- repository-operations-v1 -->'
               const body = marker + '\n' + (drill ? 'Controlled delivery check. ' : '') +
                 '[Latest run](' + url + ') · ' + new Date().toISOString()
-              for await (const {data} of github.paginate.iterator(api.listForRepo, {
-                ...repo, state: 'open', per_page: 100
-              })) {
-                const issue = data.find(i => !i.pull_request && i.title === title &&
-                  i.user?.login === 'github-actions[bot]' && i.body?.startsWith(marker))
-                if (!issue) continue
-                await api.update({...repo, issue_number: issue.number, body})
-                return issue.number
+              // GitHub can acknowledge a create before the list endpoint sees it.
+              // Read again using a fresh sort before a first POST. Never re-POST
+              // when a previous write has already returned an issue number.
+              const delays = expected ? [0, 1000, 3000, 8000, 16000] : [0, 2000, 4000]
+              for (const [attempt, ms] of delays.entries()) {
+                if (ms) await new Promise(resolve => setTimeout(resolve, ms))
+                for await (const {data} of github.paginate.iterator(api.listForRepo, {
+                  ...repo, state: 'open', sort: attempt % 2 ? 'updated' : 'created',
+                  direction: 'desc', per_page: 100 - attempt
+                })) {
+                  const issue = data.find(i => !i.pull_request && i.title === title &&
+                    i.user?.login === 'github-actions[bot]' && i.body?.startsWith(marker))
+                  if (!issue) continue
+                  if (expected && issue.number !== expected) throw Error('Unexpected delivery test issue')
+                  await api.update({...repo, issue_number: issue.number, body})
+                  core.info('Refreshed issue #' + issue.number)
+                  return issue.number
+                }
               }
+              if (expected) throw Error('Created issue not visible after bounded reads')
               return (await api.create({...repo, title, body})).data.number
             }
             for (const incident of incidents) {
               const number = await upsert(incident)
               core.info('Tracked issue #' + number)
               if (drill) {
-                const created = new Set([number])
                 try {
-                  created.add(await upsert(incident))
-                  if (created.size !== 1) throw Error('Duplicate delivery test issues')
+                  await upsert(incident, number)
                 } finally {
-                  for (const issue_number of created) {
-                    await api.update({...repo, issue_number, state: 'closed'})
-                  }
+                  await api.update({...repo, issue_number: number, state: 'closed'})
                 }
               }
             }

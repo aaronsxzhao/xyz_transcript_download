@@ -91,6 +91,8 @@ const context={repo:{owner:'org',repo:'repo'},runId:123,eventName:process.env.EV
   payload:{workflow_run:source,untrusted:'DO NOT PUBLISH'}};
 const core={info:()=>{}};
 const db=[];
+let hidden=Number(process.env.HIDDEN || 0);
+const setTimeout=(fn,ms)=>{ fn() };
 const api={
   listForRepo:()=>{},
   create:async ({title,body})=>{
@@ -99,7 +101,9 @@ const api={
   },
   update:async ({issue_number,...fields})=>{
     if(!db[issue_number-1]) throw Error('touched unrelated issue');
-    Object.assign(db[issue_number-1],fields);
+    const row=db[issue_number-1];
+    if(fields.body) row.refreshes=(row.refreshes||0)+1;
+    Object.assign(row,fields);
   }
 };
 const github={rest:{issues:api},paginate:{iterator:async function* (){
@@ -108,11 +112,14 @@ const github={rest:{issues:api},paginate:{iterator:async function* (){
   yield {data:[{number:999,title,body,user:{login:'other'}},
                {number:998,title,body,user:bot,pull_request:{}},
                {number:997,title,body:'unrelated',user:bot}]};
-  yield {data:db};
+  yield {data:db.length && hidden-- > 0 ? [] : db};
 }}};
 async function run(){ /*JOB*/ }
 (async()=>{await run();if(process.env.EVENT!=='workflow_dispatch') await run();
-  console.log(JSON.stringify(db))})();
+  console.log(JSON.stringify(db))})().catch(e=>{
+    if(process.env.EXPECT_DELAY_ERROR!=='true') throw e;
+    console.log(JSON.stringify({error:e.message,db}));
+  });
 """
 
 
@@ -164,3 +171,22 @@ def test_health_step_is_fail_closed_without_network(payload, exit_code, ok):
                          env={"PATH": os.environ["PATH"], "FIXTURE": payload, "EXIT_CODE": str(exit_code),
                               "DEFAULT_DEPLOY_URL": "https://invalid.example"})
     assert (run.returncode == 0) is ok
+
+
+def test_new_issue_is_rediscovered_even_if_first_list_is_stale():
+    issues = replay("notify", ISSUES, EVENT="workflow_dispatch", HIDDEN="1")
+    assert len(issues) == 1
+    assert issues[0]["state"] == "closed"
+    assert issues[0]["refreshes"] == 1
+
+
+def test_delivery_drill_never_posts_again_if_visibility_is_not_confirmed():
+    result = replay("notify", ISSUES, EVENT="workflow_dispatch", HIDDEN="100", EXPECT_DELAY_ERROR="true")
+    assert "not visible" in result["error"]
+    assert len(result["db"]) == 1 and result["db"][0]["state"] == "closed"
+
+
+def test_successive_real_incidents_retry_before_creating_another_ticket():
+    issues = replay("notify", ISSUES, EVENT="workflow_run", SOURCE="Diagnose Production", HIDDEN="1")
+    assert len(issues) == 1 and issues[0]["state"] == "open"
+    assert issues[0]["refreshes"] == 1

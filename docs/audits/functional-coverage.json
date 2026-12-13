@@ -1948,7 +1948,7 @@
       "id": "2026-12-13-repository-operations",
       "scope": "GitHub CI, scheduled checks, alert delivery and post-deployment diagnostics",
       "report": "docs/audits/2026-12-13-repository-operations.json",
-      "result": "Recovered an expired read-only check credential and verified the local workflow decisions. See the linked change for release evidence.",
+      "result": "Rotated the expired credential. The first GitHub drill proved issue writes but found duplicate delivery. Regression cases now cover delayed listing, repeated incidents and cleanup. See the linked report and release PR for evidence.",
       "limitations": "The two scheduling opportunities share GitHub infrastructure. No product or model behavior is inferred from CI."
     }
   ],
