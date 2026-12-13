@@ -1963,7 +1963,7 @@
       "scope": "Public health diagnostics and account-bound Notion credentials",
       "report": "docs/audits/2026-12-13-notion-health.json",
       "result": "Reproduced the reload loss and confirmed the prior edge denial from GitHub logs. Both probes must pass. Local synthetic tests covered encrypted saves, owner isolation, reload, sign-in, replacement, removal and both export dialogs.",
-      "limitations": "Real Notion export remains deferred. See the release PR for CI, security scans and the two post-deployment health results."
+      "limitations": "Real Notion export remains deferred. The first deployment stopped before restart on an import error. See the deployment follow-up in the report and the release PR for the final checks."
     }
   ],
   "user_authorization_updates": [

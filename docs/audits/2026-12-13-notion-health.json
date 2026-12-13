@@ -30,5 +30,15 @@
   "limitations": [
     "No direct product requests, production account mutations, real Notion calls, physical devices or paid model calls in local testing.",
     "The previous in-memory credential cannot be recovered. Users must save it once on the new version."
-  ]
+  ],
+  "deployment_follow_up": {
+    "main": "358b16e46f0007aaa18b0624749d4b6f56dfebca",
+    "pr": 293,
+    "ci": 49116572822,
+    "codeql": 49116568305,
+    "diagnostic": 49120713894,
+    "result": "Both updated health clients returned 200 at the existing 7e1c3285 release. The diagnostics runner includes HTTPX. Deployment 49120713918 stopped before any drain or restart because the shared module imported HTTPX on the minimal release runner.",
+    "reproduction": "Importing drain_processing with Python -I -S reproduced the missing module. The isolated imports of both release helpers pass with the HTTPX import scoped to the Python health probe.",
+    "checks": "73 focused tests and 2242 total local Python tests passed. The ARM workflow checks the imports before building. See the follow-up PR for the final rollout and exact deployment SHA."
+  }
 }

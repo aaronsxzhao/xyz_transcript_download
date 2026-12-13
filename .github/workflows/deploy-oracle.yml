@@ -52,6 +52,10 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Check release helpers without application dependencies
+        run: |
+          python -I -S -c "import runpy; runpy.run_path('scripts/drain_processing.py'); runpy.run_path('scripts/verify_deployment.py')"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
