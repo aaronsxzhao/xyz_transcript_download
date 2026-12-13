@@ -450,14 +450,14 @@ def debug_youtube_test(_: None = Depends(require_debug_access)):
         try:
             ver = subprocess.run([node_path, "--version"], capture_output=True, text=True, timeout=5)
             result["node_version"] = ver.stdout.strip()
-        except Exception as e:
-            result["node_version_error"] = str(e)
+        except Exception:
+            result["node_version_error"] = "Node version unavailable"
 
     try:
         import yt_dlp
         result["ytdlp_version"] = yt_dlp.version.__version__
-    except Exception as e:
-        result["ytdlp_error"] = str(e)
+    except Exception:
+        result["ytdlp_error"] = "Downloader version unavailable"
 
     test_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
     try:
@@ -478,9 +478,9 @@ def debug_youtube_test(_: None = Depends(require_debug_access)):
         else:
             result["test_status"] = "FAILED"
             result["test_detail"] = "extract_info returned None"
-    except Exception as e:
+    except Exception:
         result["test_status"] = "ERROR"
-        result["test_detail"] = f"{type(e).__name__}: {str(e)[:500]}"
+        result["test_detail"] = "YouTube metadata check failed"
 
     from cookie_manager import get_cookie_manager
     mgr = get_cookie_manager()
@@ -516,8 +516,8 @@ def debug_logs(
     latest = log_files[0]
     try:
         all_lines = latest.read_text(encoding="utf-8", errors="replace").splitlines()
-    except Exception as e:
-        return {"error": str(e), "lines": []}
+    except OSError:
+        return {"error": "Log file unavailable", "lines": []}
 
     if level:
         level_upper = level.upper()
@@ -723,15 +723,14 @@ def serve_frontend(path: str, request: Request):
         return {"error": "Frontend not built. Run 'cd web && npm run build'"}
     
     # Check if requesting a static file
-    file_path = (frontend_dist / path).resolve()
-    if not file_path.is_relative_to(frontend_dist):
-        raise HTTPException(status_code=404, detail="Not found")
+    from api.storage_paths import storage_path
+    file_path = storage_path(frontend_dist, *path.rstrip("/").split("/")) if path else frontend_dist
     if path != "index.html" and file_path.exists() and file_path.is_file():
         cache_control = "public, max-age=31536000, immutable" if path.startswith("assets/") else "no-store" if path == 'sw.js' else "no-cache"
         return FileResponse(file_path, headers={"Cache-Control": cache_control})
     
     # Otherwise serve index.html for client-side routing
-    index_path = frontend_dist / "index.html"
+    index_path = storage_path(frontend_dist, "index.html")
     if index_path.exists():
         from api.frontend import frontend_html, public_document
         from config import USE_SUPABASE, SUPABASE_URL

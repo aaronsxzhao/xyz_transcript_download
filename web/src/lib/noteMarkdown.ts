@@ -15,6 +15,18 @@ export function normalizeNoteHeadings(markdown: string): string {
   return lines.join('')
 }
 
+// A sticky match consumes exactly one link per step, including nested list
+// markers. Whitespace is consumed once, never repartitioned between links.
+function navigationItem(item: Tokens.ListItem): boolean {
+  const text = item.text.trim()
+  const link = /(?:(?:[-+*]|\d+[.)])\s*)?\[[^\]]+\]\(#[^)]+\)\s*/y
+  if (!text) return false
+  while (link.lastIndex < text.length) {
+    if (!link.test(text)) return false
+  }
+  return true
+}
+
 export function prepareNoteMarkdown(markdown: string) {
   markdown = normalizeNoteHeadings(markdown)
   const tokens = Lexer.lex(markdown)
@@ -25,7 +37,7 @@ export function prepareNoteMarkdown(markdown: string) {
   const body = tokens.slice(index + 1, end)
   // Remove only a generated navigation list, never prose or fenced source.
   if (!body.some(token => token.type === 'list') || body.some(token => !['list', 'space', 'hr'].includes(token.type))) return markdown
-  if (body.some(token => token.type === 'list' && token.items.some((item: Tokens.ListItem) => !/^(?:\s*(?:[-+*]|\d+[.)])?\s*\[[^\]]+\]\(#[^)]+\)\s*)+$/.test(item.text.trim())))) return markdown
+  if (body.some(token => token.type === 'list' && !token.items.every(navigationItem))) return markdown
   return [...tokens.slice(0, index), ...tokens.slice(end)].map(token => token.raw).join('')
 }
 

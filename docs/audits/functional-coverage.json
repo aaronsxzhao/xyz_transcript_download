@@ -1950,6 +1950,13 @@
       "report": "docs/audits/2026-12-13-repository-operations.json",
       "result": "Rotated the expired credential. The first GitHub drill proved issue writes but found duplicate delivery. Regression cases now cover delayed listing, repeated incidents and cleanup. See the linked report and release PR for evidence.",
       "limitations": "The two scheduling opportunities share GitHub infrastructure. No product or model behavior is inferred from CI."
+    },
+    {
+      "id": "2026-12-13-security",
+      "scope": "Dependabot dependencies and CodeQL application and workflow boundaries",
+      "report": "docs/audits/2026-12-13-security.json",
+      "result": "Checked affected ranges and ran synthetic backend, web, mobile and desktop packaging regressions. See the release PR for GitHub results.",
+      "limitations": "No live provider or export tests. Desktop packaging verified on the unsigned macOS shell only."
     }
   ],
   "user_authorization_updates": [

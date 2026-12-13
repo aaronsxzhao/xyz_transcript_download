@@ -15,6 +15,7 @@ python-multipart>=0.0.6
 # HTTP session management
 urllib3>=2.0.0
 httpx>=0.26.0
+pwnedpasswords==3.1.0
 
 # Retry logic
 tenacity>=8.2.0

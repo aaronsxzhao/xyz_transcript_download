@@ -5,6 +5,7 @@ import os
 import tempfile
 import time
 from config import DATA_DIR, USE_SUPABASE
+from api.storage_paths import storage_path
 
 ROOT = DATA_DIR / 'pending_note_saves'
 
@@ -86,7 +87,7 @@ def pending(user_id, task_id):
             add(path.read_bytes())
         except FileNotFoundError:
             pass  # Concurrent cleanup of this exact completed generation.
-    legacy = ROOT / (task_id + '.json')
+    legacy = storage_path(ROOT, task_id + '.json')
     if legacy.exists():
         add(legacy.read_bytes())
     if USE_SUPABASE:

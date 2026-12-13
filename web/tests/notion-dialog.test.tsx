@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import NotionExport from "../src/components/PodcastNotionExport";
+import { setNotionToken } from "../src/lib/notionSession";
 import {
   ApiError,
   fetchNotionPages,
@@ -31,7 +32,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   sessionStorage.clear();
-  localStorage.setItem("xyz_pref:local:notion_api_key", "private-test-key");
+  setNotionToken("private-test-key");
   node = document.createElement("div");
   document.body.append(node);
   root = createRoot(node);

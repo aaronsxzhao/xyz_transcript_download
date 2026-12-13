@@ -16,6 +16,9 @@ concurrency:
   cancel-in-progress: false
 env:
   CONTAINER_INSTANCE_ID: ocid1.computecontainerinstance.oc1.iad.anuwcljrram2hqqaueqbs2y4opn3tm2jfpmx4a7gdsscygwyjgnac5vrqgta
+permissions:
+  contents: read
+
 jobs:
   backup:
     runs-on: ubuntu-latest

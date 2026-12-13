@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, BackgroundTasks, Depends, UploadFi
 from api.media import sign_media_urls
 from api.auth import get_current_user, User
 from api.local_media import LOCAL_VIDEO_CHANNEL, LOCAL_VIDEO_EXTENSIONS
+from api.storage_paths import storage_path, owned_video_path
 from api.upload_chunks import (
     assemble_upload_parts, expected_chunk_size, publish_upload_part, remove_upload_parts,
     save_upload_chunk, upload_session_lock, validated_upload_parts, write_upload_metadata,
@@ -79,15 +80,15 @@ def _upload_session_dir(upload_id: str) -> Path:
     import re
     if not re.fullmatch(r"[a-f0-9-]{12,36}", upload_id):
         raise HTTPException(status_code=400, detail="Invalid upload session")
-    return CHUNK_UPLOAD_DIR / upload_id
+    return storage_path(CHUNK_UPLOAD_DIR, upload_id)
 
 
 def _session_meta_path(upload_id: str) -> Path:
-    return _upload_session_dir(upload_id) / "meta.json"
+    return storage_path(_upload_session_dir(upload_id), "meta.json")
 
 
 def _session_chunk_path(upload_id: str, index: int) -> Path:
-    return _upload_session_dir(upload_id) / f"{index:06d}.part"
+    return storage_path(_upload_session_dir(upload_id), f"{index:06d}.part")
 
 
 def _write_upload_meta(upload_id: str, meta: dict) -> dict:
@@ -1255,12 +1256,7 @@ def generate_note(
     from bilibili_parts import find_task
     existing = find_task(db, url, user_id) if platform == 'bilibili' else db.get_task_by_url(url, user_id)
     if is_local and USE_SUPABASE:
-        from api.local_media import get_local_video_dir
-        candidate = Path(url).resolve()
-        owned_root = get_local_video_dir(user_id).resolve()
-        legacy_owned = existing and candidate.is_relative_to(UPLOAD_DIR.resolve())
-        if not candidate.is_file() or not (candidate.is_relative_to(owned_root) or legacy_owned):
-            raise HTTPException(status_code=403, detail="Upload this video from your own account before processing it")
+        url = str(owned_video_path(url, user_id, legacy_root=UPLOAD_DIR if existing else None))
     if existing:
         task_id = existing["id"]
         db.update_task(task_id, {
@@ -1383,12 +1379,7 @@ def generate_note_json(
     if existing and data.get("skip_existing") and existing.get("status") != "discovered":
         return {"task_id":existing["id"], "skipped":True}
     if is_local and USE_SUPABASE:
-        from api.local_media import get_local_video_dir
-        candidate = Path(url).resolve()
-        owned_root = get_local_video_dir(user_id).resolve()
-        legacy_owned = existing and candidate.is_relative_to(UPLOAD_DIR.resolve())
-        if not candidate.is_file() or not (candidate.is_relative_to(owned_root) or legacy_owned):
-            raise HTTPException(status_code=403, detail="Upload this video from your own account before processing it")
+        url = str(owned_video_path(url, user_id, legacy_root=UPLOAD_DIR if existing else None))
     if existing:
         task_id = existing["id"]
         db.update_task(task_id, {
@@ -1982,7 +1973,7 @@ def complete_chunked_upload(
             ext = meta.get("ext") or Path(meta.get("filename", "")).suffix.lower()
             if ext not in LOCAL_VIDEO_EXTENSIONS:
                 raise HTTPException(status_code=400, detail="Unsupported video format")
-            save_path = get_local_video_dir(user.id if user else None) / f"{upload_id}{ext}"
+            save_path = storage_path(get_local_video_dir(user.id if user else None), f"{session_dir.name}{ext}")
             parts = validated_upload_parts(session_dir, int(meta.get("total_chunks") or 0), expected)
 
             def progress(size):

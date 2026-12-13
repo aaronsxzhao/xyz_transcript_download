@@ -11,6 +11,9 @@ env:
 concurrency:
   group: production-deployment
   cancel-in-progress: false
+permissions:
+  contents: read
+
 jobs:
   rollback:
     runs-on: ubuntu-latest

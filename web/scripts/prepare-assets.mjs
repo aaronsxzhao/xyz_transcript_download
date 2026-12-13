@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { gzipSync, brotliCompressSync, constants } from 'node:zlib'
 import { createHash } from 'node:crypto'
 import { minify } from 'vite'
+import { parse } from 'parse5'
 import { documentProgram } from './document-program.mjs'
 const root = new URL('../dist/', import.meta.url)
 let html = readFileSync(new URL('index.html', root), 'utf8')
@@ -10,13 +11,29 @@ const manifest = JSON.parse(readFileSync(new URL('manifest.json',root),'utf8'))
 // This overlaps its transfer with the document instead of starting after it.
 const skins = Object.fromEntries(['editorial','classic-light'].map(name=>[name,'/'+manifest['src/'+name+'.css'].file]))
 const skinPreload = `(()=>{var root=document.documentElement;window.__xyzLoadEditorialFonts=function(){if(document.querySelector('[data-editorial-fonts]'))return;var link=document.createElement('link');link.rel='preload';link.as='style';link.crossOrigin='';link.fetchPriority='low';link.href=${JSON.stringify('/'+(manifest['src/editorial-fonts.css'].css?.[0] || manifest['src/editorial-fonts.css'].file))};link.dataset.editorialFonts='';link.onload=function(){link.rel='stylesheet'};document.head.appendChild(link)};var path=${JSON.stringify(skins)}[root.dataset.design==='editorial'?'editorial':root.dataset.theme==='light'?'classic-light':''];if(path){var link=document.createElement('link');link.rel='preload';link.as='style';link.crossOrigin='';link.href=path;link.dataset.appearancePreload='';document.head.appendChild(link)}if(root.dataset.design==='editorial')window.__xyzLoadEditorialFonts()})();`
-// Minify the existing pre-paint theme bootstrap, just like the startup shell.
-const themeBootstrap = html.match(/<script>([\s\S]*?)<\/script>/)
-if (themeBootstrap) {
-  const theme = await minify('theme.js', themeBootstrap[1]+';'+skinPreload)
-  if (theme.errors?.length) throw new Error('Theme bootstrap minification failed')
-  html = html.replace(themeBootstrap[0], () => '<script>' + theme.code + '</script>')
+// Use HTML token boundaries. Keep every other byte (including startup
+// markers and the pre-paint style order) intact.
+const document = parse(html, {sourceCodeLocationInfo: true})
+const head = document.childNodes.find(node => node.tagName === 'html')?.childNodes.find(node => node.tagName === 'head')
+const edits = []
+let foundTheme = false
+for (const node of head.childNodes) {
+  const attrs = Object.fromEntries((node.attrs || []).map(attr => [attr.name, attr.value]))
+  const loc = node.sourceCodeLocation
+  if (node.tagName === 'script' && node.attrs.length === 0) {
+    if (foundTheme || !loc?.endTag) throw new Error('Ambiguous theme bootstrap')
+    foundTheme = true
+    const start = loc.startTag.endOffset, end = loc.endTag.startOffset
+    const theme = await minify('theme.js', html.slice(start, end) + ';' + skinPreload)
+    if (theme.errors?.length || /<\/script/i.test(theme.code)) throw new Error('Invalid theme bootstrap')
+    edits.push({start, end, value: theme.code})
+  } else if ((node.tagName === 'script' && attrs.type === 'module' && attrs.src) ||
+             (node.tagName === 'link' && attrs.rel === 'modulepreload')) {
+    edits.push({start: loc.startOffset, end: loc.endOffset, value: ''})
+  }
 }
+if (!foundTheme) throw new Error('Missing theme bootstrap')
+for (const {start, end, value} of edits.reverse()) html = html.slice(0, start) + value + html.slice(end)
 const program = await documentProgram(root,manifest)
 const payload = JSON.stringify(program.modules).replace(/</g,'\\u003c')
 // The normal path remains self-contained. Only a stalled document races a
@@ -52,8 +69,6 @@ const setup = `<script data-document-program data-cfasync="false">window.__xyzDo
 writeFileSync(new URL('.'+recoveryPath, root), payload)
 // No separate request is needed on healthy startup. Optional modules
 // still use normal hashed public URLs and share the embedded React runtime.
-html = html.replace(/<link rel="modulepreload"[^>]*>/g,'')
-html = html.replace(/<script type="module"[^>]*src="[^"]+"[^>]*><\/script>/,'')
 // Keep the small shell and early reads before the larger embedded program so
 // streaming documents can paint navigation and start data reads immediately.
 html = html.replace('</body>',()=>`<script data-entry="${program.entry}" data-cfasync="false">${loader.code}</script>`+setup+'</body>')

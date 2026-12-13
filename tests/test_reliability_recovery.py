@@ -1,5 +1,4 @@
 """Durability, recovery exports, password privacy, and owner boundaries."""
-import hashlib
 import io
 import json
 import threading
@@ -136,14 +135,15 @@ def test_screenshot_failure_has_visible_partial_result(note_db, monkeypatch):
 def test_password_range_check_never_sends_password_or_full_hash():
     from api.passwords import validate_new_password
     password = 'Strong unique test password 897!'
-    digest = hashlib.sha1(password.encode()).hexdigest().upper()
+    digest = 'F7B550FE2E86E09248D392ED622C714F21958511'  # Fixed HIBP protocol vector
     response = Mock(text=digest[5:] + ':12\n')
     with patch('api.passwords.httpx.get', return_value=response) as get:
         with pytest.raises(HTTPException) as err:
             validate_new_password(password)
     assert err.value.status_code == 400
     url = get.call_args.args[0]
-    assert url.endswith('/' + digest[:5]) and digest not in url and password not in url
+    assert url == 'https://api.pwnedpasswords.com/range/' + digest[:5] and digest not in url and password not in url
+    assert get.call_args.kwargs == {'headers': {'Add-Padding': 'true'}, 'timeout': 5}
     with patch('api.passwords.httpx.get', side_effect=httpx.ConnectError('offline')):
         with pytest.raises(HTTPException) as err:
             validate_new_password(password)

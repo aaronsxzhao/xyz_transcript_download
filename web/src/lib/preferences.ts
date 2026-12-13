@@ -14,7 +14,11 @@ export function getPreference(key: string): string | null {
   }
 }
 
-export function setPreference(key: string, value: string): void {
+type Preference = 'reader_width' | 'reader_contents' | 'reader_font_size' | 'dismissed_tasks'
+  | 'library_layout' | 'llm_model' | 'whisper_model' | 'vd_formats' | 'vd_quality'
+  | 'vd_style' | 'vd_video_quality' | 'xyz_seen_items' | 'content_updates_dismissed_before'
+
+export function setPreference(key: Preference, value: string): void {
   try {
     localStorage.setItem(`xyz_pref:${getAccountId()}:${key}`, value)
   } catch {

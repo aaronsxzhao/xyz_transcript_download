@@ -34,6 +34,7 @@ USER-SPECIFIC RESOURCES (not shared):
 from typing import Optional, List, Dict, Any
 from dataclasses import dataclass
 from config import USE_SUPABASE, DATA_DIR
+from api.storage_paths import storage_path
 from datetime import datetime, timezone
 import json
 import os
@@ -399,7 +400,7 @@ class DatabaseInterface:
                 )
         else:
             # Load from file
-            transcript_path = DATA_DIR / "transcripts" / f"{episode_id}.json"
+            transcript_path = storage_path(DATA_DIR, "transcripts", f"{episode_id}.json")
             if transcript_path.exists():
                 with open(transcript_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
@@ -417,7 +418,7 @@ class DatabaseInterface:
         if self.use_supabase:
             return self.db.has_transcript(self.user_id, episode_id)
         else:
-            transcript_path = DATA_DIR / "transcripts" / f"{episode_id}.json"
+            transcript_path = storage_path(DATA_DIR, "transcripts", f"{episode_id}.json")
             return transcript_path.exists()
     
     def save_transcript(self, transcript_data: TranscriptData) -> bool:
@@ -435,7 +436,7 @@ class DatabaseInterface:
             # Save to file
             transcripts_dir = DATA_DIR / "transcripts"
             transcripts_dir.mkdir(parents=True, exist_ok=True)
-            transcript_path = transcripts_dir / f"{transcript_data.episode_id}.json"
+            transcript_path = storage_path(DATA_DIR, "transcripts", f"{transcript_data.episode_id}.json")
             data = {
                 "episode_id": transcript_data.episode_id,
                 "language": transcript_data.language,
@@ -462,7 +463,7 @@ class DatabaseInterface:
         if self.use_supabase:
             return self.db.delete_transcript(self.user_id, episode_id)
         else:
-            transcript_path = DATA_DIR / "transcripts" / f"{episode_id}.json"
+            transcript_path = storage_path(DATA_DIR, "transcripts", f"{episode_id}.json")
             if transcript_path.exists():
                 transcript_path.unlink()
                 return True
@@ -557,7 +558,7 @@ class DatabaseInterface:
                 )
         else:
             # Load from file
-            summary_path = DATA_DIR / "summaries" / f"{episode_id}.json"
+            summary_path = storage_path(DATA_DIR, "summaries", f"{episode_id}.json")
             if summary_path.exists():
                 with open(summary_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
@@ -666,7 +667,7 @@ class DatabaseInterface:
         if self.use_supabase:
             return self.db.has_summary(self.user_id, episode_id)
         else:
-            summary_path = DATA_DIR / "summaries" / f"{episode_id}.json"
+            summary_path = storage_path(DATA_DIR, "summaries", f"{episode_id}.json")
             return summary_path.exists()
     
     def save_summary(self, summary_data: SummaryData) -> bool:
@@ -687,7 +688,7 @@ class DatabaseInterface:
             # Save to file
             summaries_dir = DATA_DIR / "summaries"
             summaries_dir.mkdir(parents=True, exist_ok=True)
-            summary_path = summaries_dir / f"{summary_data.episode_id}.json"
+            summary_path = storage_path(DATA_DIR, "summaries", f"{summary_data.episode_id}.json")
             data = {
                 "episode_id": summary_data.episode_id,
                 "title": summary_data.title,
@@ -714,7 +715,7 @@ class DatabaseInterface:
         if self.use_supabase:
             return self.db.delete_summary(self.user_id, episode_id)
         else:
-            summary_path = DATA_DIR / "summaries" / f"{episode_id}.json"
+            summary_path = storage_path(DATA_DIR, "summaries", f"{episode_id}.json")
             if summary_path.exists():
                 summary_path.unlink()
                 return True
@@ -831,7 +832,7 @@ class DatabaseInterface:
                     if ep.duration <= 0:
                         continue
                     
-                    transcript_path = transcripts_dir / f"{ep.eid}.json"
+                    transcript_path = storage_path(DATA_DIR, "transcripts", f"{ep.eid}.json")
                     if not transcript_path.exists():
                         continue
                     

@@ -9,7 +9,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { useDialog } from "../lib/reading";
-import { getPreference } from "../lib/preferences";
+import { getNotionToken } from "../lib/notionSession";
 import {
   fetchNotionPages,
   exportMarkdownToNotion,
@@ -54,7 +54,7 @@ export default function PodcastNotionExport({
   );
 
   const request = useRef(0);
-  const hasNotionKey = !!getPreference("notion_api_key");
+  const hasNotionKey = !!getNotionToken();
   const targetLocked = notionExporting || !!notionResult?.ok || exportUnconfirmed;
 
   const openNotionModal = useCallback(async () => {
@@ -205,7 +205,7 @@ export default function PodcastNotionExport({
                   >
                     Settings
                   </Link>{" "}
-                  and paste it in the Notion section
+                  and save it in the Notion section for this tab
                 </li>
                 <li>Share target pages with your integration in Notion</li>
               </ol>

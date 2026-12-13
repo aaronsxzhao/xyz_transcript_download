@@ -31,7 +31,7 @@ def upload_session_lock(session_dir: Path, *, blocking: bool = True):
         finally:
             lock.release()
     else:
-        directory = os.open(session_dir, os.O_RDONLY)
+        directory = os.open(session_dir, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_DIRECTORY", 0))
         try:
             fcntl.flock(directory, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
             yield
@@ -108,6 +108,8 @@ def publish_upload_part(temporary_path: Path, part_path: Path, index: int, size:
 def validated_upload_parts(session_dir: Path, total_chunks: int, expected_size: int) -> list[Path]:
     """Reject incomplete sessions before assembly can consume their chunks."""
     parts = sorted(session_dir.glob("*.part"))
+    if any(part.is_symlink() or not part.is_file() for part in parts):
+        raise HTTPException(status_code=400, detail="Invalid upload part")
     if not parts:
         raise HTTPException(status_code=400, detail="No uploaded chunks found")
     if total_chunks > 0 and (

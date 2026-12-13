@@ -445,6 +445,18 @@ class XyzClient:
                 return match.group(1)
         return None
 
+    @staticmethod
+    def _share_path(value: str) -> str:
+        try:
+            parsed = urlparse(value if "://" in value else "//" + value.removeprefix("//"))
+            if (parsed.scheme in ("", "http", "https") and parsed.username is None
+                    and parsed.hostname in {"xiaoyuzhoufm.com", "www.xiaoyuzhoufm.com"}
+                    and parsed.port in (None, 80, 443)):
+                return parsed.path
+        except ValueError:
+            pass
+        return ""
+
     def extract_podcast_id(self, input_str: str) -> Optional[str]:
         """
         Extract podcast ID from various input formats.
@@ -456,8 +468,9 @@ class XyzClient:
             Podcast ID or None
         """
         # If it looks like a URL
-        if "xiaoyuzhoufm.com" in input_str:
-            return self._extract_id_from_url(input_str, "podcast")
+        path = self._share_path(input_str)
+        if path:
+            return self._extract_id_from_url(path, "podcast")
 
         # If it's already an ID (alphanumeric)
         if re.match(r'^[a-zA-Z0-9]+$', input_str) and len(input_str) > 10:
@@ -478,8 +491,9 @@ class XyzClient:
         Returns:
             Episode ID or None
         """
-        if "xiaoyuzhoufm.com" in input_str:
-            return self._extract_id_from_url(input_str, "episode")
+        path = self._share_path(input_str)
+        if path:
+            return self._extract_id_from_url(path, "episode")
 
         if re.match(r'^[a-zA-Z0-9]+$', input_str) and len(input_str) > 10:
             return input_str

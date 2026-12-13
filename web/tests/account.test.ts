@@ -4,6 +4,7 @@ import { authFetch, fetchPodcasts } from '../src/lib/api'
 import { clearTokens, getAccessToken, getAuthConfig, refreshToken, signIn } from '../src/lib/auth'
 import { getCache, setCache } from '../src/lib/cache'
 import { getAccountId, getPreference, setPreference } from '../src/lib/preferences'
+import { clearLegacyNotionTokens, getNotionToken, setNotionToken } from '../src/lib/notionSession'
 import { getViewCount, markSeen } from '../src/lib/seen'
 
 function seed(owner: string, token = 'old') {
@@ -21,14 +22,31 @@ describe('account isolation', () => {
     seed('owner-a')
     const oldOwner = getAccountId()
     setCache('note', 'Private A note')
-    setPreference('notion_api_key', 'Private A key')
+    setNotionToken('Private A key')
+    expect(getNotionToken()).toBe('Private A key')
+    expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('Private A key')
     markSeen(['private-task'])
     seed('owner-b')
     expect(getCache('note')).toBeNull()
-    expect(getPreference('notion_api_key')).toBeNull()
+    expect(getNotionToken()).toBe('')
     expect(getViewCount('private-task')).toBe(0)
     setCache('note', 'Late A response', oldOwner)
     expect(getCache('note')).toBeNull()
+  })
+
+  it('clears legacy tokens and never restores them after signing back in', () => {
+    seed('owner-a')
+    setPreference('reader_width', 'wide')
+    for (const key of ['notion_api_key', 'xyz_pref:owner-a:notion_api_key', 'xyz_pref:owner-b:notion_api_key']) {
+      localStorage.setItem(key, 'synthetic-old-value')
+    }
+    clearLegacyNotionTokens()
+    expect(JSON.stringify(localStorage)).not.toContain('synthetic-old-value')
+    expect(getPreference('reader_width')).toBe('wide')
+    setNotionToken('synthetic-new-value')
+    clearTokens()
+    seed('owner-a')
+    expect(getNotionToken()).toBe('')
   })
 
   it('fails closed if auth configuration cannot be loaded', async () => {
