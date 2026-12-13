@@ -32,5 +32,12 @@
     "The password range service requires a five-character prefix. The protocol identifier is never used as a password verifier. Padded lookup and failure handling are tested with offline responses.",
     "The Notion token is held in memory and cleared on reload or account change. Earlier localStorage entries are discarded on client startup.",
     "No direct site or model requests, real Notion exports, physical device checks or changes to summary generation and acceptance."
-  ]
+  ],
+  "follow_up": {
+    "main": "92b99a185b2aca0197dc534404cd3d8b3a4aba61",
+    "result": "The default-branch inventory marked all 97 original dependency alerts and 63 of 65 original CodeQL alerts fixed. The PR check covered new alerts only.",
+    "remaining_at_that_revision": "Two build-time JavaScript findings. Pass validated theme asset names as HTML data attributes using parse5. The executable bootstrap now stays independent of manifest values.",
+    "local_verification": "580 frontend tests, 4 server bootstrap tests and the production build passed at 197.4 KiB. Sandboxed Chrome with blocked external URLs passed appearance, reload and fallback checks at 390 and 1440 px.",
+    "release_evidence": "Verify all three analyses on the resulting main SHA and re-read the original alert IDs after merge. The linked release PR holds final evidence."
+  }
 }
