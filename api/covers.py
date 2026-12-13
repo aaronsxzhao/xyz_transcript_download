@@ -2,6 +2,8 @@
 import asyncio
 import hashlib
 import io
+import re
+from contextlib import asynccontextmanager
 import tempfile
 import time
 from pathlib import Path
@@ -9,6 +11,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 from fastapi import HTTPException
+from public_content_fetch import public_addresses
 from PIL import Image, ImageOps
 from config import DATA_DIR, SUPABASE_URL, SUPABASE_SERVICE_KEY, USE_SUPABASE
 
@@ -30,8 +33,10 @@ def validate_url(url):
     try:
         parsed = urlparse(url)
         host = (parsed.hostname or '').lower()
-        if (len(url) > 4096 or parsed.scheme not in {'https', 'http'} or parsed.username or parsed.password
-                or parsed.port not in {None, 80, 443}
+        if (len(url) > 4096 or any(c == '\\' or ord(c) < 32 for c in url)
+                or parsed.scheme not in {'https', 'http'} or parsed.username is not None or parsed.password is not None
+                or parsed.port not in {None, 80, 443} or not re.fullmatch(r"[a-z0-9.-]+", host)
+                or any(not label or len(label) > 63 for label in host.split('.'))
                 or not any(host == domain or host.endswith('.' + domain) for domain in HOSTS)):
             raise ValueError()
     except ValueError:
@@ -135,29 +140,54 @@ async def _storage(key, content=None):
         response.raise_for_status()
 
 
-async def _origin(url, variant='cover'):
-    headers = {'User-Agent': 'Mozilla/5.0', 'Accept': 'image/webp,image/jpeg,image/png,image/*;q=0.8'}
+@asynccontextmanager
+async def _artwork_response(url, host, headers):
+    # Pin the connection to a checked public IP. Retain the original host for
+    # certificate verification and HTTP routing. Never reuse cookies or a TLS
+    # connection for a different host on a redirect, even on the same CDN IP.
+    source = httpx.URL(url)
+    port = source.port or (443 if source.scheme == 'https' else 80)
+    addresses = await asyncio.to_thread(public_addresses, host, port)
+    headers['Host'] = source.netloc.decode('ascii')
     async with httpx.AsyncClient(timeout=httpx.Timeout(4, connect=3), follow_redirects=False) as client:
-        for _ in range(4):
-            host = validate_url(url)
-            if host.endswith('hdslb.com'): headers['Referer'] = 'https://www.bilibili.com/'
-            elif host.endswith('xyzcdn.net'): headers['Referer'] = 'https://www.xiaoyuzhoufm.com/'
-            else: headers.pop('Referer', None)
-            async with client.stream('GET', url, headers=headers) as response:
-                if response.is_redirect:
-                    url = urljoin(url, response.headers.get('location', ''))
-                    validate_url(url)  # Never follow redirects to a private/unknown destination.
-                    continue
-                if response.status_code == 404 and host == 'i.ytimg.com' and any(name in url for name in ('maxresdefault.', 'sddefault.')):
-                    import re
-                    url = re.sub(r'(maxresdefault|sddefault)\.[a-zA-Z]+', 'hqdefault.jpg', url)
-                    continue
-                response.raise_for_status()
-                data = bytearray()
-                async for block in response.aiter_bytes():
-                    data.extend(block)
-                    if len(data) > MAX_SOURCE: raise ValueError('Artwork exceeds size limit')
-                return await asyncio.to_thread(make_thumbnail, bytes(data), variant)
+        for index, address in enumerate(addresses):
+            target = httpx.URL(scheme=source.scheme, host=address, port=port, raw_path=source.raw_path)
+            request = client.build_request('GET', target, headers=headers, extensions={'sni_hostname': host})
+            try:
+                response = await client.send(request, stream=True)
+            except (httpx.ConnectTimeout, httpx.ConnectError):
+                if index + 1 == len(addresses):
+                    raise
+                continue
+            try:
+                yield response
+            finally:
+                await response.aclose()
+            return
+
+
+async def _origin(url, variant='cover'):
+    for _ in range(4):
+        host = validate_url(url)
+        headers = {'User-Agent': 'Mozilla/5.0', 'Accept': 'image/webp,image/jpeg,image/png,image/*;q=0.8'}
+        if host.endswith('.hdslb.com'):
+            headers['Referer'] = 'https://www.bilibili.com/'
+        elif host.endswith('.xyzcdn.net'):
+            headers['Referer'] = 'https://www.xiaoyuzhoufm.com/'
+        async with _artwork_response(url, host, headers) as response:
+            if response.is_redirect:
+                url = urljoin(url, response.headers.get('location', ''))
+                validate_url(url)  # Never follow redirects to a private/unknown destination.
+                continue
+            if response.status_code == 404 and host == 'i.ytimg.com' and any(name in url for name in ('maxresdefault.', 'sddefault.')):
+                url = re.sub(r'(maxresdefault|sddefault)\.[a-zA-Z]+', 'hqdefault.jpg', url)
+                continue
+            response.raise_for_status()
+            data = bytearray()
+            async for block in response.aiter_bytes():
+                data.extend(block)
+                if len(data) > MAX_SOURCE: raise ValueError('Artwork exceeds size limit')
+            return await asyncio.to_thread(make_thumbnail, bytes(data), variant)
     raise ValueError('Too many artwork redirects')
 
 

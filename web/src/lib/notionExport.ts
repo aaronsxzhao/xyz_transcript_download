@@ -1,7 +1,7 @@
 import {authFetch,parseApiResponseAsJson} from './api'
 import {requestWithDeadline} from './requestDeadline'
 import {getAuthGeneration} from './auth'
-import {getPreference} from './preferences'
+import {getNotionToken} from './notionSession'
 function assertOwner(generation:number){if(generation!==getAuthGeneration())throw new DOMException('Account changed','AbortError')}
 import type {VideoTask} from './api'
 export function buildNotionExportMarkdown(task: VideoTask, content: string, selectedVersion = ''): string {
@@ -45,7 +45,7 @@ export function buildNotionExportMarkdown(task: VideoTask, content: string, sele
 
 
 export async function submitNotionExport(path: string, body: object): Promise<{ url: string; page_id: string; title: string }> {
-  const generation=getAuthGeneration(),key=getPreference('notion_api_key') || ''
+  const generation=getAuthGeneration(),key=getNotionToken()
   return requestWithDeadline(async signal => {
     assertOwner(generation)
     const res = await authFetch(`/api/notion/${path}`, {
@@ -68,6 +68,6 @@ export async function submitNotionExport(path: string, body: object): Promise<{ 
 
 export async function fetchNotionPages(query?:string):Promise<{pages:import('./api').NotionPage[]}> {
   const params=query ? `?query=${encodeURIComponent(query)}` : ''
-  const res=await authFetch(`/api/notion/pages${params}`,{headers:{'X-Notion-Key':getPreference('notion_api_key') || ''}})
+  const res=await authFetch(`/api/notion/pages${params}`,{headers:{'X-Notion-Key':getNotionToken()}})
   return parseApiResponseAsJson(res,'Failed to fetch Notion pages')
 }

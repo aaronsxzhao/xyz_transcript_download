@@ -10,11 +10,11 @@ This folder wraps the existing local FastAPI + React app in Electron so the app 
 
 ## Build Flow
 
-1. Install desktop dependencies:
+1. Use Node.js 22.12 or later for Electron and the ASAR packager. Install the locked desktop dependencies:
 
 ```bash
 cd desktop
-npm install
+npm ci
 ```
 
 2. Build the frontend and stage the backend runtime:

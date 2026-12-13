@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 from config import DATA_DIR
+from api.storage_paths import storage_path
 
 LOCAL_PODCAST_PID = "local_uploads"
 LOCAL_PODCAST_TITLE = "Local Uploads"
@@ -63,12 +64,12 @@ def owner_storage_key(user_id: Optional[str]) -> str:
 
 
 def get_local_audio_dir(user_id: Optional[str]) -> Path:
-    path = LOCAL_AUDIO_DIR / owner_storage_key(user_id)
+    path = storage_path(LOCAL_AUDIO_DIR, owner_storage_key(user_id))
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
 def get_local_video_dir(user_id: Optional[str]) -> Path:
-    path = DATA_DIR / "uploads" / owner_storage_key(user_id)
+    path = storage_path(DATA_DIR, "uploads", owner_storage_key(user_id))
     path.mkdir(parents=True, exist_ok=True)
     return path

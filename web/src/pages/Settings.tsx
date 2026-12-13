@@ -10,6 +10,8 @@ const DataRecovery = lazy(() => import('../components/DataRecovery'))
 const TranscriptMaintenance = lazy(() => import('../components/TranscriptMaintenance'))
 import { useAuth } from '../contexts/AuthContext'
 import { getAccountId, getPreference, setPreference } from '../lib/preferences'
+import { getNotionToken, setNotionToken } from '../lib/notionSession'
+import { isYouTubeCookieFile } from '../lib/cookieFormat'
 import { CacheKeys, getCache, setCache } from '../lib/cache'
 import { usePageTiming } from '../lib/pageTiming'
 import LoadError from '../components/LoadError'
@@ -196,7 +198,7 @@ export default function Settings() {
     setVdFormats(prev => prev.includes(id) ? prev.filter(f => f !== id) : [...prev, id])
   }
 
-  const [notionKey, setNotionKey] = useState(() => getPreference('notion_api_key') || '')
+  const [notionKey, setNotionKey] = useState(getNotionToken)
   const [notionTestResult, setNotionTestResult] = useState<{ ok: boolean; message: string } | null>(null)
   const [notionTesting, setNotionTesting] = useState(false)
 
@@ -695,14 +697,15 @@ export default function Settings() {
                       setNotionTestResult(null)
                     }}
                     id="notion-integration-token"
+                    autoComplete="off"
                     placeholder="ntn_..."
                     className="flex-1 bg-dark-hover border border-dark-border text-white text-sm rounded-lg px-3 py-2 focus:ring-2 focus:ring-orange-500 focus:border-transparent font-mono"
                   />
                   <button
                     aria-label="Save Notion integration token"
                     onClick={() => {
-                      setPreference('notion_api_key', notionKey.trim())
-                      setNotionTestResult(null)
+                      setNotionToken(notionKey.trim())
+                      setNotionTestResult({ ok: true, message: notionKey.trim() ? 'Token saved until you reload this tab or sign out.' : 'Token cleared.' })
                     }}
                     className="px-3 py-2 bg-dark-hover hover:bg-dark-border text-white text-sm rounded-lg transition-colors"
                   >
@@ -716,7 +719,7 @@ export default function Settings() {
                     setNotionTestResult({ ok: false, message: 'Enter a Notion API key first' })
                     return
                   }
-                  setPreference('notion_api_key', notionKey.trim())
+                  setNotionToken(notionKey.trim())
                   setNotionTesting(true)
                   setNotionTestResult(null)
                   try {
@@ -760,7 +763,7 @@ export default function Settings() {
                     </a>
                     {' '}and create an integration
                   </li>
-                  <li>Copy the Internal Integration Secret and paste it above</li>
+                  <li>Paste and save the token above. Reloading this tab or signing out clears it.</li>
                   <li>In Notion, open the page you want to export to, click <strong className="text-white">...</strong> &gt; <strong className="text-white">Connect to</strong> &gt; select your integration</li>
                 </ol>
               </div>
@@ -1355,8 +1358,7 @@ function YouTubeLoginSection({
     setCookieMessage('')
     try {
       const text = pasteValue.trim()
-      const isNetscape = text.includes('\t') && (text.includes('.youtube.com') || text.includes('#HttpOnly_'))
-      if (isNetscape) {
+      if (isYouTubeCookieFile(text)) {
         const blob = new Blob([text], { type: 'text/plain' })
         const file = new File([blob], 'youtube_cookies.txt', { type: 'text/plain' })
         const result = await uploadCookieFile('youtube', file)

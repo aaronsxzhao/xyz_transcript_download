@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from fastapi import HTTPException
+from api.storage_paths import storage_path
 
 from config import DATA_DIR, GENERATED_MEDIA_RETENTION_DAYS, SUPABASE_SERVICE_KEY, SUPABASE_URL, USE_SUPABASE
 
@@ -39,13 +40,11 @@ def _signing_key() -> bytes:
 
 
 def media_file(folder: str, filename: str) -> Path:
-    if folder not in {"screenshots", "thumbnails"} or not re.fullmatch(r"[a-zA-Z0-9_.-]+\.(jpg|jpeg|png|webp)", filename):
+    stem, _, extension = filename.rpartition(".")
+    if (folder not in {"screenshots", "thumbnails"} or extension not in {"jpg", "jpeg", "png", "webp"}
+            or not re.fullmatch(r"[a-zA-Z0-9_.-]+", stem)):
         raise HTTPException(status_code=404, detail="File not found")
-    root = (DATA_DIR / folder).resolve()
-    path = (root / filename).resolve()
-    if not path.is_relative_to(root):
-        raise HTTPException(status_code=404, detail="File not found")
-    return path
+    return storage_path(DATA_DIR, folder, filename)
 
 
 def _signature(path: str, expires: int) -> str:
@@ -97,8 +96,8 @@ _downloads: dict[tuple[str, str], asyncio.Task] = {}
 
 def _read_or_download(folder: str, filename: str, download: Callable[[str], bytes]) -> bytes:
     media_file(folder, filename)  # Validate even when called outside the HTTP route.
-    directory = DATA_DIR / ".media-cache" / folder
-    cached = directory / filename
+    cached = storage_path(DATA_DIR, ".media-cache", folder, filename)
+    directory = cached.parent
     try:
         if time.time() - cached.stat().st_mtime < _MEDIA_CACHE_TTL:
             return cached.read_bytes()
@@ -195,16 +194,16 @@ def store_preview(folder: str, filename: str, content: bytes, storage=None) -> b
     source = media_file(folder, filename)
     result = image_preview(content)
     if source.is_file():
-        directory = source.parent / '.previews'
+        target = storage_path(source.parent, '.previews', source.name + '.webp')
+        directory = target.parent
         directory.mkdir(parents=True, exist_ok=True)
-        target = directory / (filename + '.webp')
         with tempfile.NamedTemporaryFile(dir=directory, delete=False) as stream:
             stream.write(result)
             temporary = Path(stream.name)
         temporary.replace(target)
     # Regeneration must invalidate cached derivatives and cached originals.
     for name in (filename, filename + '.preview.webp'):
-        (DATA_DIR / '.media-cache' / folder / name).unlink(missing_ok=True)
+        storage_path(DATA_DIR, '.media-cache', folder, name).unlink(missing_ok=True)
     if storage is not None:
         storage.upload(preview_name(filename), result, file_options={'content-type': 'image/webp', 'upsert': 'true'})
     return result
@@ -216,7 +215,7 @@ def _missing_object(error: Exception) -> bool:
 
 async def load_preview(folder: str, filename: str, storage=None) -> bytes:
     source = media_file(folder, filename)
-    target = source.parent / '.previews' / (filename + '.webp')
+    target = storage_path(source.parent, '.previews', source.name + '.webp')
     if target.is_file() and (not source.is_file() or target.stat().st_mtime >= source.stat().st_mtime):
         return await asyncio.to_thread(target.read_bytes)
     if storage is not None:

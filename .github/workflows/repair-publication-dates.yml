@@ -11,6 +11,9 @@ concurrency:
   group: publication-date-repair
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   restore:
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'

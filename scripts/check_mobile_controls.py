@@ -387,7 +387,15 @@ async def main():
      await page.add_style_tag(content='.app-shell button, .ui-scope button { font-size:18px !important; }')
      await inspect('enlarged-account-controls')
     if path in ['/viewer/bench','/videos/bench']:
-     await page.evaluate("localStorage.setItem('xyz_pref:bench:notion_api_key','synthetic-test-key')")
+     # Configure the synthetic integration through the real in-tab save flow.
+     await page.get_by_role('button',name='Export',exact=True).click()
+     await page.get_by_role('button',name='Send to Notion',exact=True).click()
+     await page.get_by_role('dialog',name='Export to Notion',exact=True).get_by_role('link',name='Settings',exact=True).click()
+     await page.get_by_label('Integration Token',exact=True).fill('synthetic-test-key')
+     await page.get_by_role('button',name='Save Notion integration token',exact=True).click()
+     assert await page.evaluate("!JSON.stringify([localStorage,sessionStorage]).includes('synthetic-test-key')")
+     await page.go_back()
+     await page.wait_for_url(origin+path)
      await page.get_by_role('button',name='Export',exact=True).click()
      await page.get_by_role('button',name='Send to Notion',exact=True).click()
      dialog=page.get_by_role('dialog',name='Export to Notion',exact=True)

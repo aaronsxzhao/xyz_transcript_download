@@ -2,6 +2,7 @@
 import json
 import socket
 import time
+from urllib.parse import urlsplit
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, AsyncMock
 
@@ -32,7 +33,10 @@ def feed(title=TITLE, duration='02:16:37', show=SHOW, date='Thu, 09 Nov 2023 19:
 @pytest.fixture
 def public(monkeypatch):
     search = {'results': [{'collectionId': 123, 'collectionName': SHOW, 'artistName': 'Lex Fridman', 'feedUrl': 'https://feed.example/rss'}]}
-    fetch = Mock(side_effect=lambda url, *args: page() if 'spotify.com' in url else json.dumps(search).encode() if 'itunes.apple.com' in url else feed())
+    def source(url, *args):
+        host = urlsplit(url).hostname
+        return page() if host == 'open.spotify.com' else json.dumps(search).encode() if host == 'itunes.apple.com' else feed()
+    fetch = Mock(side_effect=source)
     probe = Mock()
     monkeypatch.setattr(spotify, '_get_bytes', fetch)
     monkeypatch.setattr(spotify, '_probe_audio', probe)

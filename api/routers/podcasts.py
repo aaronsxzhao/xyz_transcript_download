@@ -18,6 +18,7 @@ from api.schemas import (
 from api.auth import get_current_user, User
 from api.db import get_db
 from api.workspace_reads import read_projection
+from api.storage_paths import storage_path
 from api.upload_chunks import (
     assemble_upload_parts, expected_chunk_size, publish_upload_part, remove_upload_parts,
     save_upload_chunk, upload_session_lock, validated_upload_parts, write_upload_metadata,
@@ -79,15 +80,15 @@ def _audio_upload_session_dir(upload_id: str) -> Path:
     import re
     if not re.fullmatch(r"[a-f0-9-]{12,36}", upload_id):
         raise HTTPException(status_code=400, detail="Invalid upload session")
-    return LOCAL_AUDIO_CHUNK_DIR / upload_id
+    return storage_path(LOCAL_AUDIO_CHUNK_DIR, upload_id)
 
 
 def _audio_upload_meta_path(upload_id: str) -> Path:
-    return _audio_upload_session_dir(upload_id) / "meta.json"
+    return storage_path(_audio_upload_session_dir(upload_id), "meta.json")
 
 
 def _audio_upload_chunk_path(upload_id: str, index: int) -> Path:
-    return _audio_upload_session_dir(upload_id) / f"{index:06d}.part"
+    return storage_path(_audio_upload_session_dir(upload_id), f"{index:06d}.part")
 
 
 def _get_audio_upload_meta(upload_id: str, user: Optional[User]) -> dict:
@@ -442,7 +443,7 @@ def _complete_audio_upload(upload_id: str, title: str, description: str, user: O
 
             # The same upload can be completed again after a lost response or a restart.
             eid = "local_" + uuid.uuid5(uuid.NAMESPACE_URL, "local-audio-upload:" + upload_id).hex[:16]
-            save_path = get_local_audio_dir(user_id) / f"{eid}{ext}"
+            save_path = storage_path(get_local_audio_dir(user_id), f"{eid}{ext}")
             db = get_db(user_id)
             episode = db.get_episode(eid)
             if meta.get("episode_id") and not episode:

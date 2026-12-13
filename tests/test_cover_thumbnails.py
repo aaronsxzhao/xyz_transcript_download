@@ -88,13 +88,16 @@ async def test_failed_persistence_retries_without_refetching_source(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_origin_sets_bilibili_headers_and_validates_redirects(respx_mock):
-    route=respx_mock.get('https://i0.hdslb.com/cover').mock(return_value=httpx.Response(200,content=image()))
+async def test_origin_sets_bilibili_headers_and_validates_redirects(respx_mock, monkeypatch):
+    monkeypatch.setattr(covers, 'public_addresses', lambda host, port: ['93.184.216.34'])
+    route=respx_mock.get('https://93.184.216.34/cover').mock(return_value=httpx.Response(200,content=image()))
     result=await covers._origin('https://i0.hdslb.com/cover')
     assert result.startswith(b'RIFF')
     assert route.calls[0].request.headers['referer']=='https://www.bilibili.com/'
     assert 'authorization' not in route.calls[0].request.headers
-    respx_mock.get('https://image.xyzcdn.net/redirect').mock(return_value=httpx.Response(302,headers={'Location':'http://127.0.0.1/private'}))
+    assert route.calls[0].request.headers['host']=='i0.hdslb.com'
+    assert route.calls[0].request.extensions['sni_hostname']=='i0.hdslb.com'
+    respx_mock.get('https://93.184.216.34/redirect').mock(return_value=httpx.Response(302,headers={'Location':'http://127.0.0.1/private'}))
     with pytest.raises(HTTPException):await covers._origin('https://image.xyzcdn.net/redirect')
 
 
@@ -156,8 +159,9 @@ async def test_storage_uses_private_authenticated_object_and_idempotent_upload(m
 
 
 @pytest.mark.asyncio
-async def test_youtube_missing_large_artwork_uses_available_preview(respx_mock):
-    respx_mock.get('https://i.ytimg.com/vi/test/maxresdefault.jpg').mock(return_value=httpx.Response(404))
-    smaller=respx_mock.get('https://i.ytimg.com/vi/test/hqdefault.jpg').mock(return_value=httpx.Response(200,content=image()))
+async def test_youtube_missing_large_artwork_uses_available_preview(respx_mock, monkeypatch):
+    monkeypatch.setattr(covers, 'public_addresses', lambda host, port: ['93.184.216.34'])
+    respx_mock.get('https://93.184.216.34/vi/test/maxresdefault.jpg').mock(return_value=httpx.Response(404))
+    smaller=respx_mock.get('https://93.184.216.34/vi/test/hqdefault.jpg').mock(return_value=httpx.Response(200,content=image()))
     assert (await covers._origin('https://i.ytimg.com/vi/test/maxresdefault.jpg')).startswith(b'RIFF')
     assert smaller.called

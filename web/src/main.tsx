@@ -9,6 +9,9 @@ import {loadAppearance, setAppearance} from './lib/theme'
 import './appearance.css'
 import { registerPublicCache } from './lib/publicCache'
 import {recoverPageImport} from './lib/chunkRecovery'
+import {clearLegacyNotionTokens} from './lib/notionSession'
+
+clearLegacyNotionTokens()
 
 // Optional tools have their own inline boundaries. Only a replaced route
 // controller should refresh the document automatically.

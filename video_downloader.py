@@ -2131,16 +2131,16 @@ def check_ffmpeg() -> dict:
         if result.returncode == 0:
             version_line = result.stdout.split("\n")[0] if result.stdout else "unknown"
             return {"available": True, "version": version_line, "path": FFMPEG_PATH}
-        return {"available": False, "error": result.stderr[:200]}
+        return {"available": False, "error": "FFmpeg version check failed"}
     except FileNotFoundError:
         return {"available": False, "error": "FFmpeg not found in PATH"}
-    except Exception as e:
-        return {"available": False, "error": str(e)}
+    except Exception:
+        return {"available": False, "error": "Version check unavailable"}
 
 
 def check_ytdlp() -> dict:
     """Check if yt-dlp is available."""
     try:
         return {"available": True, "version": yt_dlp.version.__version__}
-    except Exception as e:
-        return {"available": False, "error": str(e)}
+    except Exception:
+        return {"available": False, "error": "Version check unavailable"}

@@ -1186,7 +1186,7 @@ def cmd_serve(args):
         while port < 65535:
             try:
                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                    s.bind(('', port))
+                    s.bind(('127.0.0.1', port))
                     return port
             except OSError:
                 port += 1
@@ -1240,7 +1240,7 @@ def cmd_serve(args):
         console.print(f"[green]✓ API server starting on port {port}...[/green]")
         uvicorn.run(
             "api.main:app",
-            host="0.0.0.0",
+            host="127.0.0.1",
             port=port,
             reload=True,
             log_level="info",

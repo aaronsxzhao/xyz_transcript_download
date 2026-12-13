@@ -9,6 +9,9 @@ on:
       - '.github/workflows/repair-reported-quotes.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   restore:
     runs-on: ubuntu-latest

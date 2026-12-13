@@ -31,6 +31,9 @@ env:
   COMPARTMENT_ID: ocid1.compartment.oc1..aaaaaaaaorvzawio5acl4awquwshitqthiu7yp3k7muym47wv632talxpuoa
   SUBNET_ID: ocid1.subnet.oc1.iad.aaaaaaaahxx7dhu37m5enxzaolx6lxir6iz4pp3sp3o75dcxcy5gw5nyh5fa
 
+permissions:
+  contents: read
+
 jobs:
   build-and-deploy:
     name: Build & Deploy

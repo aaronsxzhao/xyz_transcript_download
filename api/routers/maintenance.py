@@ -241,10 +241,13 @@ def repair_media(task_id: str, background: BackgroundTasks, data: RepairRequest 
     if task.get('status') not in {'success', 'failed', 'cancelled'}:
         raise HTTPException(status_code=409, detail='Wait until note processing finishes before repairing screenshots.')
     if data and data.source_path:
-        from api.local_media import get_local_video_dir
-        source = Path(data.source_path).resolve()
-        if task.get('platform') != 'local' or not source.is_relative_to(get_local_video_dir(user.id).resolve()) or not source.is_file():
-            raise HTTPException(status_code=400, detail='Upload the original video using your own account first.')
+        from api.storage_paths import owned_video_path
+        try:
+            if task.get('platform') != 'local':
+                raise HTTPException(400)
+            source = owned_video_path(data.source_path, user.id)
+        except HTTPException:
+            raise HTTPException(status_code=400, detail='Upload the original video using your own account first.') from None
         task = {**task, 'url': str(source)}
     key = f'media-repair/{user.id}/{task_id}.json'
     with _lock:

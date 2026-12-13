@@ -1,0 +1,36 @@
+{
+  "id": "2026-12-13-security",
+  "base": "50e3d547b18f957025cfb12f8c1d4059a682a59d",
+  "scope": "GitHub security alerts on main, open inventory before this change",
+  "baseline": {
+    "dependabot": {
+      "desktop": 89,
+      "web": 7,
+      "python_tests": 1
+    },
+    "codeql": {
+      "paths": 37,
+      "workflow_permissions": 8,
+      "host_validation": 7,
+      "diagnostic_errors": 3,
+      "build_html": 3,
+      "range_identifier": 2,
+      "complex_regex": 2,
+      "cover_fetch": 1,
+      "local_listener": 1,
+      "token_storage": 1
+    }
+  },
+  "verification": {
+    "dependencies": "Compared every reported affected range to all matching entries in the two lock files and the pytest pin. Zero matches on the local candidate. The original extract-zip dependency is gone.",
+    "desktop": "Clean dependency installation, ASAR tooling and unsigned macOS arm64 Electron shell directory packaging. No packaged Python runtime, platform signing or Windows installer test.",
+    "backend": "Local synthetic pytest with Python 3.12 passed 2227 tests and 7 loopback tests.",
+    "frontend": "578 tests passed. Production document 197.4 KiB within the unchanged 197.75 KiB ceiling. Sandboxed Chrome with external requests blocked, Classic and Editorial in dark and light at 390 and 1440 px, theme reload and mobile mock export at 390 px.",
+    "github": "Check the linked pull request and the merge commit for CI, analysis results and automatic deployment. Local tests do not establish production status."
+  },
+  "notes": [
+    "The password range service requires a five-character prefix. The protocol identifier is never used as a password verifier. Padded lookup and failure handling are tested with offline responses.",
+    "The Notion token is held in memory and cleared on reload or account change. Earlier localStorage entries are discarded on client startup.",
+    "No direct site or model requests, real Notion exports, physical device checks or changes to summary generation and acceptance."
+  ]
+}
