@@ -16,5 +16,14 @@
     "production": "Verify the exact release revision in the deployment workflow, then require eight authorized JSON checks and a successful alert delivery drill. Record run IDs on the PR.",
     "separation": "Clock decisions, skipped checks, delivery drills and real scheduled test starts are distinct."
   },
-  "rollback": "Revert both workflow files together. Restore any retired branch only from its verified tip if the name is still free. Never restore an expired diagnostic credential."
+  "rollback": "Revert both workflow files together. Restore any retired branch only from its verified tip if the name is still free. Never restore an expired diagnostic credential.",
+  "followup": {
+    "base": "7cebf786859519b69ab54401fc75467a66c0da7c",
+    "initial_pr_ci": 49056378803,
+    "delivery_drill": 49060065776,
+    "observed": "The initial controlled run created two tickets less than a second apart and closed both. It failed the deduplication assertion.",
+    "reproduction": "All three new tests failed before the change. Simulated delayed visibility reproduces the duplicate. GitHub internal cache behavior is unknown.",
+    "change": "Recheck the open list before a new post. When the issue number is known, require rediscovery and refresh of that exact ticket. Fail on a persistent miss, with cleanup in finally.",
+    "verified_locally": "84 operational, deployment and access regression cases passed. Both workflow files passed actionlint. A fresh GitHub drill is required after release."
+  }
 }
