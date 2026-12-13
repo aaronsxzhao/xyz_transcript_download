@@ -657,6 +657,7 @@ def _public_settings(runtime: dict) -> dict:
         "transcription_provider": runtime.get("transcription_provider", "server"),
         "llm_base_url": runtime.get("llm_base_url", ""),
         "whisper_base_url": runtime.get("whisper_base_url", ""),
+        "notion_key_saved": bool(runtime.get("notion_key_saved")),
         "llm_key_saved": bool(runtime.get("llm_api_key")),
         "whisper_key_saved": bool(runtime.get("whisper_api_key")),
         "llm_key_error": runtime.get("llm_api_key_error", ""),

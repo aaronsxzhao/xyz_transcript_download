@@ -1957,6 +1957,13 @@
       "report": "docs/audits/2026-12-13-security.json",
       "result": "After PR #290 GitHub marked 97 dependency alerts and 63 CodeQL findings fixed. The two remaining theme preload findings received a separate build and browser regression. See the follow-up PR for final GitHub results.",
       "limitations": "No live provider or export tests. Desktop packaging verified on the unsigned macOS shell only."
+    },
+    {
+      "id": "2026-12-13-notion-health",
+      "scope": "Public health diagnostics and account-bound Notion credentials",
+      "report": "docs/audits/2026-12-13-notion-health.json",
+      "result": "Reproduced the reload loss and confirmed the prior edge denial from GitHub logs. Both probes must pass. Local synthetic tests covered encrypted saves, owner isolation, reload, sign-in, replacement, removal and both export dialogs.",
+      "limitations": "Real Notion export remains deferred. See the release PR for CI, security scans and the two post-deployment health results."
     }
   ],
   "user_authorization_updates": [

@@ -8,6 +8,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import httpx
+
 
 def safe_youtube_reports(text: str) -> list:
     reports = []
@@ -117,33 +119,62 @@ def safe_health(data: bytes) -> dict:
     return result
 
 
-def probe_public_api() -> None:
-    url = "https://aipodcastsummary.online/api/health"
-    result = {"probe": "python"}
-    try:
-        with urllib.request.urlopen(url, timeout=15) as response:
-            result.update(http_status=response.status, health=safe_health(response.read(8192)))
-    except urllib.error.HTTPError as exc:
-        result["http_status"] = exc.code
-        body = exc.read(16384).decode("utf-8", "replace")
-        codes = re.findall(r"error\s+code\s*:?\s*([0-9]{3,4})", body, re.I)
-        if codes:
-            result["edge_error_codes"] = sorted(set(codes))
-    except Exception as exc:
-        result["error_type"] = type(exc).__name__
-    print(json.dumps(result))
+def _python_health(url: str) -> dict:
+    # Identify the monitor explicitly. The edge rejects urllib's default client
+    # signature (1010). Keep the request anonymous, with TLS checks enabled.
+    headers = {
+        "User-Agent": "xyz-transcript-health/1.0 (+https://github.com/aaronsxzhao/xyz_transcript_download)",
+        "Accept": "application/json",
+        "Cache-Control": "no-cache",
+    }
+    with httpx.stream("GET", url, headers=headers, timeout=15, follow_redirects=False) as response:
+        result = {"http_status": response.status_code}
+        body = next(response.iter_bytes(chunk_size=16385), b"")
+        if response.status_code == 200:
+            result["health"] = safe_health(body) if len(body) <= 8192 else {}
+        else:
+            codes = re.findall(rb"error\s+code\s*:?\s*([0-9]{3,4})\b", body, re.I)
+            if codes:
+                result["edge_error_codes"] = sorted({code.decode("ascii") for code in codes})
+        return result
+
+
+def _curl_health(url: str) -> dict:
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "health.json"
         probe = subprocess.run([
             "curl", "--silent", "--show-error", "--max-time", "15", "--output", str(path),
+            "--header", "Cache-Control: no-cache", "--max-filesize", "8192",
             "--write-out", "%{http_code}", url,
         ], capture_output=True, text=True, timeout=20)
-        result = {"probe": "curl", "exit_code": probe.returncode}
-        if probe.stdout.isdigit():
+        result = {"exit_code": probe.returncode}
+        if re.fullmatch(r"[0-9]{3}", probe.stdout):
             result["http_status"] = int(probe.stdout)
-        if path.exists():
-            result["health"] = safe_health(path.read_bytes()[:8192])
-        print(json.dumps(result))
+        if path.exists() and path.stat().st_size <= 8192:
+            result["health"] = safe_health(path.read_bytes())
+        return result
+
+
+def probe_public_api(expected_revision: str = "") -> bool:
+    url = "https://aipodcastsummary.online/api/health"
+    passed = True
+    revisions = set()
+    for name, check in (("python", _python_health), ("curl", _curl_health)):
+        try:
+            result = check(url)
+        except Exception as exc:
+            result = {"error_type": type(exc).__name__}
+        health = result.get("health", {})
+        revision = health.get("revision", "")
+        ok = bool(
+            not result.get("exit_code") and result.get("http_status") == 200
+            and health.get("status") == "ok" and re.fullmatch(r"[0-9a-f]{40}", revision)
+            and (not expected_revision or revision == expected_revision)
+        )
+        print(json.dumps({"probe": name, **result, "passed": ok}))
+        passed = passed and ok
+        revisions.add(revision)
+    return passed and len(revisions) == 1
 
 
 def oci_json(arguments: list[str], query: str) -> dict:
@@ -296,8 +327,16 @@ def probe_groq_summary(api_key: str) -> None:
     print(json.dumps(report))
 
 
-if __name__ == "__main__":
-    probe_public_api()
+def main() -> int:
+    healthy = probe_public_api(os.environ.get("EXPECTED_REVISION", ""))
     probe_access_controls()
     probe_loading()
     inspect_containers()
+    if not healthy:
+        print("Public health probes did not confirm the same healthy revision.")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,9 +1,7 @@
-import {authFetch,parseApiResponseAsJson} from './api'
+import {assertSessionGeneration as assertOwner, authFetch, parseApiResponseAsJson, type VideoTask, type NotionPage} from './api'
 import {requestWithDeadline} from './requestDeadline'
 import {getAuthGeneration} from './auth'
-import {getNotionToken} from './notionSession'
-function assertOwner(generation:number){if(generation!==getAuthGeneration())throw new DOMException('Account changed','AbortError')}
-import type {VideoTask} from './api'
+
 export function buildNotionExportMarkdown(task: VideoTask, content: string, selectedVersion = ''): string {
   const lines: string[] = []
   const title = task.title?.trim() || 'Untitled Video Note'
@@ -45,15 +43,15 @@ export function buildNotionExportMarkdown(task: VideoTask, content: string, sele
 
 
 export async function submitNotionExport(path: string, body: object): Promise<{ url: string; page_id: string; title: string }> {
-  const generation=getAuthGeneration(),key=getNotionToken()
+  const generation=getAuthGeneration()
   return requestWithDeadline(async signal => {
     assertOwner(generation)
     const res = await authFetch(`/api/notion/${path}`, {
       method: 'POST',
+      redirect: 'error',
       signal,
       headers: {
         'Content-Type': 'application/json',
-        'X-Notion-Key': key,
       },
       body: JSON.stringify(body),
     })
@@ -66,8 +64,30 @@ export async function submitNotionExport(path: string, body: object): Promise<{ 
 }
 
 
-export async function fetchNotionPages(query?:string):Promise<{pages:import('./api').NotionPage[]}> {
-  const params=query ? `?query=${encodeURIComponent(query)}` : ''
-  const res=await authFetch(`/api/notion/pages${params}`,{headers:{'X-Notion-Key':getNotionToken()}})
-  return parseApiResponseAsJson(res,'Failed to fetch Notion pages')
+export async function fetchNotionPages(query?: string, draft?: string) {
+  const generation = getAuthGeneration()
+  const params = query ? '?query=' + encodeURIComponent(query) : ''
+  const res = await authFetch('/api/notion/pages' + params, {
+    headers: draft ? {'X-Notion-Key': draft} : {},
+    redirect: 'error',
+    cache: 'no-store',
+  })
+  const result = await parseApiResponseAsJson<{pages: NotionPage[]; configured?: boolean}>(res, 'Failed to fetch Notion pages')
+  assertOwner(generation)
+  if (!Array.isArray(result.pages)) throw new Error('Could not load Notion pages. Try again.')
+  return result
+}
+
+export async function updateNotionToken(token: string | null) {
+  const generation = getAuthGeneration()
+  const res = await authFetch('/api/notion/token', {
+    redirect: 'error',
+    ...(token === null ? {method: 'DELETE'} : {
+      method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({token}),
+    }),
+  })
+  const result = await parseApiResponseAsJson<{saved: boolean}>(res, 'Could not update Notion settings')
+  assertOwner(generation)
+  if (result.saved !== (token !== null)) throw new Error('Notion settings update was not confirmed.')
+  return result.saved
 }

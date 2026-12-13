@@ -4,7 +4,6 @@ import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import NotionExport from "../src/components/PodcastNotionExport";
-import { setNotionToken } from "../src/lib/notionSession";
 import {
   ApiError,
   fetchNotionPages,
@@ -32,7 +31,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   sessionStorage.clear();
-  setNotionToken("private-test-key");
   node = document.createElement("div");
   document.body.append(node);
   root = createRoot(node);
@@ -51,6 +49,13 @@ function type(value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 const button=(label:string)=>[...node.querySelectorAll('button')].find(item=>item.textContent?.trim()===label)!;
+it('shows setup only for a confirmed missing account integration',async()=>{
+  vi.mocked(fetchNotionPages).mockResolvedValueOnce({configured:false,pages:[]});
+  await act(async()=>root.render(<MemoryRouter><NotionExport summary={summary} onClose={()=>{}}/></MemoryRouter>));
+  expect(node.textContent).toContain('Set up your Notion integration');
+  expect(node.querySelector('a[href="/settings"]')).toBeTruthy();
+  expect(fetchNotionPages).toHaveBeenCalledOnce();
+});
 async function readyToExport(){
  vi.mocked(fetchNotionPages).mockResolvedValue({pages:[{id:'target',title:'Notebook'}]} as any);
  await act(async()=>root.render(<MemoryRouter><NotionExport summary={summary} onClose={()=>{}}/></MemoryRouter>));

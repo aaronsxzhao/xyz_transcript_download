@@ -4,7 +4,8 @@ import { authFetch, fetchPodcasts } from '../src/lib/api'
 import { clearTokens, getAccessToken, getAuthConfig, refreshToken, signIn } from '../src/lib/auth'
 import { getCache, setCache } from '../src/lib/cache'
 import { getAccountId, getPreference, setPreference } from '../src/lib/preferences'
-import { clearLegacyNotionTokens, getNotionToken, setNotionToken } from '../src/lib/notionSession'
+import { clearLegacyNotionTokens } from '../src/lib/notionSession'
+import { updateNotionToken, fetchNotionPages, submitNotionExport } from '../src/lib/notionExport'
 import { getViewCount, markSeen } from '../src/lib/seen'
 
 function seed(owner: string, token = 'old') {
@@ -18,17 +19,22 @@ beforeEach(() => { clearTokens(); localStorage.clear(); sessionStorage.clear() }
 afterEach(() => vi.unstubAllGlobals())
 
 describe('account isolation', () => {
-  it('keeps cached notes, credentials and seen state separate across accounts', () => {
+  it('keeps cached notes, credentials and seen state separate across accounts', async () => {
     seed('owner-a')
     const oldOwner = getAccountId()
     setCache('note', 'Private A note')
-    setNotionToken('Private A key')
-    expect(getNotionToken()).toBe('Private A key')
-    expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('Private A key')
+    const sends = vi.fn().mockResolvedValueOnce(Response.json({saved: true})).mockResolvedValueOnce(Response.json({configured: false, pages: []}))
+    vi.stubGlobal('fetch', sends)
+    await expect(updateNotionToken('synthetic-A')).resolves.toBe(true)
+    expect(sends.mock.calls[0][0]).toBe('/api/notion/token')
+    expect(sends.mock.calls[0][1].method).toBe('PUT')
+    expect(JSON.parse(sends.mock.calls[0][1].body)).toEqual({token:'synthetic-A'})
+    expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('synthetic-A')
     markSeen(['private-task'])
     seed('owner-b')
     expect(getCache('note')).toBeNull()
-    expect(getNotionToken()).toBe('')
+    await expect(fetchNotionPages()).resolves.toEqual({configured: false, pages: []})
+    expect(sends.mock.calls[1][1].headers.has('X-Notion-Key')).toBe(false)
     expect(getViewCount('private-task')).toBe(0)
     setCache('note', 'Late A response', oldOwner)
     expect(getCache('note')).toBeNull()
@@ -43,10 +49,39 @@ describe('account isolation', () => {
     clearLegacyNotionTokens()
     expect(JSON.stringify(localStorage)).not.toContain('synthetic-old-value')
     expect(getPreference('reader_width')).toBe('wide')
-    setNotionToken('synthetic-new-value')
     clearTokens()
     seed('owner-a')
-    expect(getNotionToken()).toBe('')
+    expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('synthetic-old-value')
+  })
+
+  it('keeps drafts out of normal exports and verifies save and delete receipts', async () => {
+    seed('owner-a')
+    const sends = vi.fn()
+      .mockResolvedValueOnce(Response.json({pages: []}))
+      .mockResolvedValueOnce(Response.json({url: '', page_id: 'confirmed', title: 'Note'}))
+      .mockResolvedValueOnce(Response.json({saved: false}))
+      .mockResolvedValueOnce(Response.json({saved: false}))
+    vi.stubGlobal('fetch', sends)
+    await fetchNotionPages(undefined, 'test-only')
+    expect(sends.mock.calls[0][1].headers.get('X-Notion-Key')).toBe('test-only')
+    await submitNotionExport('export', {task_id:'task',parent_page_id:'target'})
+    expect(sends.mock.calls[1][1].headers.has('X-Notion-Key')).toBe(false)
+    await expect(updateNotionToken('replacement')).rejects.toThrow('not confirmed')
+    await expect(updateNotionToken(null)).resolves.toBe(false)
+    expect(sends.mock.calls[3][1].method).toBe('DELETE')
+    expect(JSON.stringify([localStorage, sessionStorage])).not.toMatch(/test-only|replacement/)
+  })
+
+  it('rejects a late Notion receipt after sign-out', async () => {
+    seed('owner-a')
+    let finish!: (r: Response) => void
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => new Promise(resolve => {finish = resolve})))
+    const pending = updateNotionToken('synthetic')
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    clearTokens()
+    seed('owner-b')
+    finish(Response.json({saved: true}))
+    await expect(pending).rejects.toMatchObject({name: 'AbortError'})
   })
 
   it('fails closed if auth configuration cannot be loaded', async () => {
