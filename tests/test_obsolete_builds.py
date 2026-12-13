@@ -46,3 +46,25 @@ def test_cleanup_does_not_cancel_deployment_workflow_globally():
     assert build['timeout-minutes']==25
     # PyYAML's YAML 1.1 loader reads the GitHub Actions key 'on' as True.
     assert workflow()[True]['push']['paths']==deploy[True]['push']['paths']
+
+
+def test_runtime_preflight_matches_deployment_without_publishing():
+    workflows = ROOT / '.github/workflows'
+    production = yaml.safe_load((workflows / 'deploy-oracle.yml').read_text())['jobs']['build-and-deploy']
+    check = yaml.safe_load((workflows / 'runtime-image.yml').read_text())
+    job = check['jobs']['runtime']
+    assert set(check[True]) == {'pull_request'}
+    assert check['permissions'] == {'contents': 'read'}
+    assert 'secrets.' not in str(job)
+    assert job['runs-on'] == production['runs-on'] == 'ubuntu-24.04-arm'
+    for definition in (production, job):
+        assert 'setup-qemu' not in str(definition)
+        build = next(s for s in definition['steps'] if 'docker/build-push-action' in s.get('uses', ''))
+        assert build['with']['platforms'] == 'linux/arm64'
+        assert build['with']['push'] is (definition is production)
+    assert '--network none' in job['steps'][-1]['run']
+    steps = production['steps']
+    begin = next(s for s in steps if s.get('id') == 'drain')
+    end = next(s for s in steps if s.get('name') == 'Release processing drain')
+    assert begin['run'].endswith(' begin') and end['run'].endswith(' end')
+    assert end['if'] == "always() && steps.drain.outcome != 'skipped' && steps.drain.outcome != ''"

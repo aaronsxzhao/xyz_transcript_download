@@ -1955,7 +1955,7 @@
       "id": "2026-12-13-security",
       "scope": "Dependabot dependencies and CodeQL application and workflow boundaries",
       "report": "docs/audits/2026-12-13-security.json",
-      "result": "Checked affected ranges and ran synthetic backend, web, mobile and desktop packaging regressions. See the release PR for GitHub results.",
+      "result": "After PR #290 GitHub marked 97 dependency alerts and 63 CodeQL findings fixed. The two remaining theme preload findings received a separate build and browser regression. See the follow-up PR for final GitHub results.",
       "limitations": "No live provider or export tests. Desktop packaging verified on the unsigned macOS shell only."
     }
   ],

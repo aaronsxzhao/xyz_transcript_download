@@ -37,16 +37,20 @@ permissions:
 jobs:
   build-and-deploy:
     name: Build & Deploy
-    runs-on: ubuntu-latest
+    # Match Oracle production. Playwright installation crashed under QEMU.
+    runs-on: ubuntu-24.04-arm
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up QEMU (for ARM cross-compilation)
-        uses: docker/setup-qemu-action@v3
+      - name: Verify native ARM runner
+        run: test "$(uname -m)" = aarch64
+
+      - name: Set up Python for OCI CLI
+        uses: actions/setup-python@v5
         with:
-          platforms: arm64
+          python-version: '3.12'
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -111,6 +115,7 @@ jobs:
             > ~/.oci/config
 
       - name: Save processing boundaries before restart
+        id: drain
         env:
           EXPECTED_REVISION: ${{ github.sha }}
         run: python scripts/drain_processing.py begin
@@ -157,7 +162,9 @@ jobs:
           python scripts/verify_deployment.py
 
       - name: Release processing drain
-        if: always()
+        # Also clean up after a partial begin, but never call OCI when a
+        # build failure prevented the drain from starting.
+        if: always() && steps.drain.outcome != 'skipped' && steps.drain.outcome != ''
         env:
           EXPECTED_REVISION: ${{ github.sha }}
         run: python scripts/drain_processing.py end
