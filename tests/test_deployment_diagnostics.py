@@ -128,3 +128,83 @@ def test_model_error_types_are_fixed_labels_only():
     assert report['custom_model_error_types']['models']['AttributeError'] == 1
     assert report['model_http_statuses']['502'] == 1
     assert 'secret-value' not in str(report)
+
+
+def test_anonymous_health_clients_require_the_same_live_revision(monkeypatch, capsys):
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+    from contextlib import nullcontext
+
+    import httpx
+    from scripts import diagnose_deployment as diagnostics
+
+    revision = "a" * 40
+    payload = {"status": "ok", "revision": revision, "token": "private-value"}
+    seen = []
+
+    def stream(method, url, **options):
+        assert method == "GET" and url.endswith("/api/health")
+        assert options["headers"]["User-Agent"].startswith("xyz-transcript-health/")
+        assert set(options["headers"]) == {"User-Agent", "Accept", "Cache-Control"}
+        assert options["follow_redirects"] is False and options.get("verify", True)
+        seen.append("python")
+        return nullcontext(httpx.Response(200, json=payload))
+
+    def curl(args, **options):
+        assert args[-1].endswith("/api/health") and "--insecure" not in args
+        Path(args[args.index("--output") + 1]).write_text(json.dumps(payload))
+        seen.append("curl")
+        return SimpleNamespace(returncode=0, stdout="200")
+
+    monkeypatch.setattr(diagnostics.httpx, "stream", stream)
+    monkeypatch.setattr(diagnostics.subprocess, "run", curl)
+    assert diagnostics.probe_public_api(revision)
+    assert seen == ["python", "curl"]
+    assert not diagnostics.probe_public_api("b" * 40)
+    assert "private-value" not in capsys.readouterr().out
+    monkeypatch.setattr(diagnostics, "_curl_health", lambda _: {
+        "http_status": 200, "health": {"status": "ok", "revision": "b" * 40},
+    })
+    assert not diagnostics.probe_public_api()
+
+
+def test_python_denial_fails_diagnostics_even_if_curl_passes(monkeypatch, capsys):
+    import json
+    from contextlib import contextmanager, nullcontext
+
+    import httpx
+    from scripts import diagnose_deployment as diagnostics
+
+    revision = "d" * 40
+    monkeypatch.setenv("EXPECTED_REVISION", revision)
+    others = []
+    for name in ("probe_access_controls", "probe_loading", "inspect_containers"):
+        monkeypatch.setattr(diagnostics, name, lambda item=name: others.append(item))
+    monkeypatch.setattr(diagnostics, "_curl_health", lambda _: {
+        "http_status": 200, "health": {"status": "ok", "revision": revision},
+    })
+
+    @contextmanager
+    def denied(*args, **kwargs):
+        yield httpx.Response(403, text="error code: 1010 private-data")
+
+    monkeypatch.setattr(diagnostics.httpx, "stream", denied)
+    assert diagnostics.main() == 1
+    assert len(others) == 3
+    output = capsys.readouterr().out
+    assert "private-data" not in output
+    assert json.loads(output.splitlines()[0]) == {
+        "probe": "python", "http_status": 403, "edge_error_codes": ["1010"], "passed": False,
+    }
+    for data in (b'{}', b'invalid', b'{"status":"ok","revision":"unknown"}',
+                 b'{"status":"error"}', b' ' * 8200):
+        monkeypatch.setattr(diagnostics.httpx, "stream", lambda *args, **kw: nullcontext(httpx.Response(200, content=data)))
+        assert diagnostics.main() == 1
+
+    def timeout(*args, **kwargs):
+        raise httpx.ReadTimeout("private-data")
+
+    monkeypatch.setattr(diagnostics.httpx, "stream", timeout)
+    assert diagnostics.main() == 1
+    assert "private-data" not in capsys.readouterr().out

@@ -397,6 +397,7 @@ export async function fetchSettings(): Promise<{
   transcription_provider: 'server' | 'custom'
   llm_base_url: string
   whisper_base_url: string
+  notion_key_saved?: boolean
   llm_key_saved: boolean
   whisper_key_saved: boolean
   groq_available: boolean
@@ -895,13 +896,13 @@ export interface NotionPage {
   url: string
 }
 
-async function notionTool() {
+export async function notionTool() {
   const generation=getAuthGeneration()
   const tool=await requestWithDeadline(()=>import('./notionExport'))
   assertSessionGeneration(generation)
   return tool
 }
-export async function fetchNotionPages(query?:string):Promise<{pages:NotionPage[]}> {
+export async function fetchNotionPages(query?:string):Promise<{pages:NotionPage[];configured?:boolean}> {
   return (await notionTool()).fetchNotionPages(query)
 }
 async function submitNotionExport(path:string,body:object) {

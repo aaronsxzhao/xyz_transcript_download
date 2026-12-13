@@ -1,0 +1,34 @@
+{
+  "id": "2026-12-13-notion-health",
+  "base": "7e1c32858bacaea9fba9978cf38ff6614c91981f",
+  "baseline": {
+    "github_diagnostic_run": 49091292654,
+    "python": {
+      "http": 403,
+      "edge_code": 1010
+    },
+    "curl": {
+      "http": 200,
+      "exact_revision": true
+    },
+    "workflow_result": "success",
+    "browser": "Saved with a synthetic token. Reloading Settings emptied the token field and disabled Test Connection in the production build."
+  },
+  "changes": [
+    "Use a named, anonymous HTTPX client for the Python health check and keep curl independent. Fail diagnostics if either cannot confirm a healthy matching revision. Use the completed deployment's SHA on workflow_run only.",
+    "Use existing per-owner, per-field encryption and the existing preferences row. Save and remove require explicit confirmation from storage. Return only saved state. Legacy client-side plaintext is discarded.",
+    "A draft connection test does not replace the account credential. Exports use the signed-in owner's saved token. No migration, no change to summary generation, model budgets or user content."
+  ],
+  "verification": {
+    "python": "2234 offline and 7 local loopback tests passed. Includes 72 focused checks across credentials, deployment diagnostics, security, settings and Notion exports.",
+    "web": "584 tests passed. Initial compressed document and external assets 197.6 KiB within the existing 197.75 KiB limit.",
+    "startup": "CI run 49113602836 on 14e31132 found three new script requests on the Settings page. Keep the form in the document and defer only user actions. Strengthened the blocked-assets test to require the Notion input and no additional requests. Local production startup and page boundary checks passed.",
+    "local_browser": "Sandboxed Chrome. Production assets with external requests blocked. Classic and Editorial in dark and light at 390, 820 and 1440 px. Mobile synthetic podcast and video export flow at 390 px.",
+    "integration": "Local FastAPI with temporary SQLite, synthetic identities and mocked Notion search. Confirmed an empty replacement input with an active connection after reload and a fresh session. Second owner isolated. Remove persisted. 16 cold starts at 320, 390, 820 and 1440 px. Supabase adapter tested with a mock."
+  },
+  "release_evidence": "See the associated PR, merged commit, Deploy to Oracle Cloud and post-deployment Diagnose Production runs for the exact candidate and release evidence. A push diagnostic can precede rollout.",
+  "limitations": [
+    "No direct product requests, production account mutations, real Notion calls, physical devices or paid model calls in local testing.",
+    "The previous in-memory credential cannot be recovered. Users must save it once on the new version."
+  ]
+}

@@ -1,13 +1,15 @@
 """Notion integration endpoints for exporting video notes."""
 import asyncio
 import json
-from typing import Optional
+import re
+from typing import Any, Optional
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Header, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Header, Request
 from pydantic import BaseModel
 
 from api.auth import get_current_user, User
+from api.user_settings import load_notion_token, save_notion_token
 from config import NOTION_API_KEY, USE_SUPABASE
 from logger import get_logger
 
@@ -19,14 +21,53 @@ NOTION_API_BASE = "https://api.notion.com/v1"
 NOTION_VERSION = "2022-06-28"
 
 
-def _get_notion_key(x_notion_key: Optional[str] = Header(None)) -> str:
-    key = x_notion_key or (NOTION_API_KEY if not USE_SUPABASE else "")
-    if not key:
+def _validated_key(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[\x21-\x7e]{1,4096}", value):
+        raise HTTPException(400, "Enter a valid Notion integration token.")
+    return value
+
+
+def _write_token(user: User, token: Optional[str]) -> dict:
+    try:
+        save_notion_token(user.id, token)
+    except Exception:
+        raise HTTPException(503, "Could not confirm your Notion settings. Refresh and check before retrying.") from None
+    return {"saved": token is not None}
+
+
+@router.put("/token")
+def store_token(payload: Any = Body(None), user: User = Depends(get_current_user)):
+    # Validate here so schema errors cannot echo credential input.
+    if not isinstance(payload, dict) or set(payload) != {"token"}:
+        raise HTTPException(400, "Expected a Notion integration token.")
+    return _write_token(user, _validated_key(payload["token"]))
+
+
+@router.delete("/token")
+def remove_token(user: User = Depends(get_current_user)):
+    return _write_token(user, None)
+
+
+def _get_notion_key(
+    x_notion_key: Optional[str], user: Optional[User] = None, *, allow_missing: bool = False
+) -> str:
+    # A draft can be tested without replacing the account's saved integration.
+    if x_notion_key:
+        return _validated_key(x_notion_key)
+    try:
+        key = load_notion_token(user.id) if user else ""
+    except ValueError:
+        raise HTTPException(422, "Saved Notion token cannot be opened. Replace it in Settings.") from None
+    except Exception:
+        raise HTTPException(503, "Notion settings unavailable. Please retry.") from None
+    if not key and not USE_SUPABASE:
+        key = NOTION_API_KEY
+    if not key and not allow_missing:
         raise HTTPException(
             status_code=400,
             detail="Notion API key not configured. Add it in Settings.",
         )
-    return key
+    return key or ""
 
 
 def _notion_headers(key: str) -> dict:
@@ -59,13 +100,14 @@ def _extract_icon(page: dict) -> str:
 
 
 def _extract_notion_error(resp: httpx.Response) -> str:
-    try:
-        body = resp.json()
-        if isinstance(body, dict):
-            return body.get("message") or body.get("detail") or resp.text[:300]
-    except Exception:
-        pass
-    return resp.text[:300]
+    # Provider bodies can include copied credentials or private note content.
+    return {
+        400: "Notion rejected the page content or format.",
+        401: "Invalid Notion API key. Replace it in Settings.",
+        403: "Check the integration's permissions.",
+        404: "Check that the page is shared with the integration.",
+        429: "Notion rate limit reached. Try again later.",
+    }.get(resp.status_code, "Notion could not complete this request.")
 
 
 def _prepare_export_blocks(markdown: str, request: Request) -> list[dict]:
@@ -147,10 +189,10 @@ async def _create_notion_page(
         },
     )
     if create_resp.status_code == 401:
-        raise HTTPException(status_code=401, detail="Invalid Notion API key")
+        raise HTTPException(status_code=422, detail="Invalid Notion API key. Replace it in Settings.")
     if create_resp.status_code not in (200, 201):
         detail = _extract_notion_error(create_resp)
-        logger.warning(f"Notion create page failed: {create_resp.status_code} {detail}")
+        logger.warning("Notion create page failed: %s", create_resp.status_code)
         raise HTTPException(
             status_code=502,
             detail=f"Failed to create Notion page: {detail}",
@@ -203,10 +245,7 @@ async def _append_notion_blocks(
         )
         if append_resp.status_code not in (200, 201):
             detail = _extract_notion_error(append_resp)
-            logger.warning(
-                f"Notion append blocks batch {number} failed: "
-                f"{append_resp.status_code} {detail}"
-            )
+            logger.warning("Notion append blocks batch %s failed: %s", number, append_resp.status_code)
             raise HTTPException(
                 status_code=502,
                 detail=(
@@ -246,7 +285,9 @@ async def list_notion_pages(
     x_notion_key: Optional[str] = Header(None),
 ):
     """Search Notion for accessible pages to use as export targets."""
-    key = _get_notion_key(x_notion_key)
+    key = await asyncio.to_thread(_get_notion_key, x_notion_key, user, allow_missing=True)
+    if not key:
+        return {"configured": False, "pages": []}
 
     body: dict = {
         "filter": {"value": "page", "property": "object"},
@@ -263,9 +304,9 @@ async def list_notion_pages(
                 json=body,
             )
         if resp.status_code == 401:
-            raise HTTPException(status_code=401, detail="Invalid Notion API key")
+            raise HTTPException(status_code=422, detail="Invalid Notion API key. Replace it in Settings.")
         if resp.status_code != 200:
-            logger.warning(f"Notion search failed: {resp.status_code} {resp.text[:300]}")
+            logger.warning("Notion search failed: %s", resp.status_code)
             raise HTTPException(status_code=502, detail="Notion API error")
 
         data = resp.json()
@@ -286,7 +327,7 @@ async def list_notion_pages(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Notion search error: {e}")
+        logger.error("Notion search error: %s", type(e).__name__)
         raise HTTPException(status_code=502, detail=f"Notion error: {type(e).__name__}")
 
 
@@ -309,7 +350,7 @@ async def export_to_notion(
     x_notion_key: Optional[str] = Header(None),
 ):
     """Export a video note to Notion as a sub-page under the selected parent."""
-    key = _get_notion_key(x_notion_key)
+    key = await asyncio.to_thread(_get_notion_key, x_notion_key, user)
 
     from video_task_db import get_video_task_db
     db = get_video_task_db()
@@ -352,7 +393,7 @@ async def export_markdown_to_notion(
     x_notion_key: Optional[str] = Header(None),
 ):
     """Export arbitrary markdown content to Notion as a sub-page."""
-    key = _get_notion_key(x_notion_key)
+    key = await asyncio.to_thread(_get_notion_key, x_notion_key, user)
 
     if not req.markdown.strip():
         raise HTTPException(status_code=400, detail="No content to export")

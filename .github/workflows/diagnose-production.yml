@@ -44,4 +44,7 @@ jobs:
           printf '[DEFAULT]\nuser=%s\nfingerprint=%s\ntenancy=%s\nregion=%s\nkey_file=~/.oci/key.pem\n' \
             "$OCI_CLI_USER" "$OCI_CLI_FINGERPRINT" "$OCI_CLI_TENANCY" "$OCI_CLI_REGION" > ~/.oci/config
       - name: Read deployment diagnostics
+        env:
+          # Push diagnostics can precede deployment. Pin only completed releases.
+          EXPECTED_REVISION: ${{ github.event.workflow_run.head_sha }}
         run: python -m scripts.diagnose_deployment

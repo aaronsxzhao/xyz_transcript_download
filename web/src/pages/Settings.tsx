@@ -10,7 +10,8 @@ const DataRecovery = lazy(() => import('../components/DataRecovery'))
 const TranscriptMaintenance = lazy(() => import('../components/TranscriptMaintenance'))
 import { useAuth } from '../contexts/AuthContext'
 import { getAccountId, getPreference, setPreference } from '../lib/preferences'
-import { getNotionToken, setNotionToken } from '../lib/notionSession'
+import NotionSettings from '../components/NotionSettings'
+import type { NotionState } from '../lib/notionExport'
 import { isYouTubeCookieFile } from '../lib/cookieFormat'
 import { CacheKeys, getCache, setCache } from '../lib/cache'
 import { usePageTiming } from '../lib/pageTiming'
@@ -20,7 +21,7 @@ import { lazy, useState, useEffect, useRef, useCallback } from 'react'
 import {
   Cpu, MessageSquare, Clock, Loader2, CheckCircle, AlertTriangle,
   Save, Download, X, Activity, Smartphone, Chrome,
-  ExternalLink, Settings2, UserCircle, Wrench, Upload, FileText, Link, Video,
+  ExternalLink, Settings2, UserCircle, Wrench, Upload, FileText, Video,
 } from 'lucide-react'
 const QRCodeSVG = lazy(() => import('qrcode.react').then(module=>({default:module.QRCodeSVG})))
 import {
@@ -28,7 +29,7 @@ import {
   ImportSubscriptionsResult, fetchSysHealth, fetchAllCookies, validateBilibiliCookie,
   bilibiliQrGenerate, bilibiliQrPoll, douyinQrGenerate, douyinQrPoll,
   uploadCookieFile, importBrowserCookies, saveSimpleCookie,
-  fetchNotionPages, fetchDouyinCookieDiagnosis, DouyinCookieDiagnosis,
+  fetchDouyinCookieDiagnosis, DouyinCookieDiagnosis,
 } from '../lib/api'
 import PlatformIcon, { PLATFORM_COLORS } from '../components/PlatformIcon'
 
@@ -45,6 +46,7 @@ interface SettingsData {
   transcription_provider: 'server' | 'custom'
   llm_base_url: string
   whisper_base_url: string
+  notion_key_saved?: boolean
   llm_key_saved: boolean
   whisper_key_saved: boolean
   llm_key_error?: string
@@ -191,16 +193,18 @@ export default function Settings() {
   const settingsWrite = useRef(false)
   const draft = JSON.stringify([whisperModel, llmModel, llmProvider, vdStyle, vdFormats, vdQuality, vdVideoQuality,transcriptionProvider,summaryConnection,transcriptionConnection,executionOptions,generationMode])
   const dirty = !!savedDraft && draft !== savedDraft
-  useUnsavedChanges(dirty)
+  const [notion, setNotion] = useState<NotionState>({draft: ''})
+  useUnsavedChanges(dirty || !!notion.draft)
+  useEffect(() => {
+    const reset = () => setNotion({draft: ''})
+    window.addEventListener('xyz:session-changed', reset)
+    return () => window.removeEventListener('xyz:session-changed', reset)
+  }, [])
 
 
   const toggleVdFormat = (id: string) => {
     setVdFormats(prev => prev.includes(id) ? prev.filter(f => f !== id) : [...prev, id])
   }
-
-  const [notionKey, setNotionKey] = useState(getNotionToken)
-  const [notionTestResult, setNotionTestResult] = useState<{ ok: boolean; message: string } | null>(null)
-  const [notionTesting, setNotionTesting] = useState(false)
 
   const handleAutoImport = useCallback(async (platform: Platform) => {
     setCookieLoading(true)
@@ -542,7 +546,7 @@ export default function Settings() {
 
           {/* Save */}
           <div className="sticky top-0 z-20 flex flex-wrap items-center gap-3 p-3 bg-dark-bg border border-dark-border rounded-xl settings-savebar mb-4">
-            <span role="status" className="text-sm text-gray-400">{!settings ? 'Settings not loaded' : dirty ? 'Unsaved changes' : 'All changes saved'}</span>
+            <span role="status" className="text-sm text-gray-400">{!settings ? 'Settings not loaded' : dirty ? 'Unsaved changes' : notion.draft ? 'Save your token under Notion Export' : 'All changes saved'}</span>
             <button
               onClick={saveSettings}
               disabled={!settings || saving || testingLlm || !dirty}
@@ -679,96 +683,8 @@ export default function Settings() {
             />
           </section>
 
-          {/* Notion */}
-          <section className="p-5 bg-dark-surface border border-dark-border rounded-xl">
-            <h2 className="text-base font-semibold text-white mb-3 flex items-center gap-2">
-              <Link className="text-orange-500" size={18} />
-              Notion Export
-            </h2>
-            <div className="space-y-3">
-              <div className="flex flex-col gap-2">
-                <label htmlFor="notion-integration-token" className="text-gray-400 text-sm">Integration Token</label>
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    type="password"
-                    value={notionKey}
-                    onChange={e => {
-                      setNotionKey(e.target.value)
-                      setNotionTestResult(null)
-                    }}
-                    id="notion-integration-token"
-                    autoComplete="off"
-                    placeholder="ntn_..."
-                    className="flex-1 bg-dark-hover border border-dark-border text-white text-sm rounded-lg px-3 py-2 focus:ring-2 focus:ring-orange-500 focus:border-transparent font-mono"
-                  />
-                  <button
-                    aria-label="Save Notion integration token"
-                    onClick={() => {
-                      setNotionToken(notionKey.trim())
-                      setNotionTestResult({ ok: true, message: notionKey.trim() ? 'Token saved until you reload this tab or sign out.' : 'Token cleared.' })
-                    }}
-                    className="px-3 py-2 bg-dark-hover hover:bg-dark-border text-white text-sm rounded-lg transition-colors"
-                  >
-                    <Save size={14} />
-                  </button>
-                </div>
-              </div>
-              <button
-                onClick={async () => {
-                  if (!notionKey.trim()) {
-                    setNotionTestResult({ ok: false, message: 'Enter a Notion API key first' })
-                    return
-                  }
-                  setNotionToken(notionKey.trim())
-                  setNotionTesting(true)
-                  setNotionTestResult(null)
-                  try {
-                    const data = await fetchNotionPages()
-                    setNotionTestResult({
-                      ok: true,
-                      message: `Connected! Found ${data.pages.length} accessible page${data.pages.length !== 1 ? 's' : ''}.`,
-                    })
-                  } catch (err) {
-                    setNotionTestResult({
-                      ok: false,
-                      message: err instanceof Error ? err.message : 'Connection failed',
-                    })
-                  } finally {
-                    setNotionTesting(false)
-                  }
-                }}
-                disabled={notionTesting || !notionKey.trim()}
-                className="flex items-center gap-2 px-4 py-2 bg-dark-hover hover:bg-dark-border text-white rounded-lg transition-colors text-sm disabled:opacity-50"
-              >
-                {notionTesting ? <Loader2 size={14} className="animate-spin" /> : <Activity size={14} />}
-                Test Connection
-              </button>
-              {notionTestResult && (
-                <div className={`p-2.5 rounded-lg text-xs ${
-                  notionTestResult.ok
-                    ? 'bg-green-500/10 border border-green-500/30 text-green-400'
-                    : 'bg-red-500/10 border border-red-500/30 text-red-400'
-                }`}>
-                  {notionTestResult.ok ? <CheckCircle size={12} className="inline mr-1.5" /> : <AlertTriangle size={12} className="inline mr-1.5" />}
-                  {notionTestResult.message}
-                </div>
-              )}
-              <div className="p-3 bg-dark-hover/50 rounded-lg space-y-1.5">
-                <p className="text-xs text-gray-300 font-medium">Setup instructions:</p>
-                <ol className="text-xs text-gray-400 space-y-1 list-decimal list-inside">
-                  <li>
-                    Go to{' '}
-                    <a href="https://www.notion.so/profile/integrations" target="_blank" rel="noopener noreferrer" className="text-orange-400 hover:text-orange-300">
-                      Notion Integrations <ExternalLink size={10} className="inline" />
-                    </a>
-                    {' '}and create an integration
-                  </li>
-                  <li>Paste and save the token above. Reloading this tab or signing out clears it.</li>
-                  <li>In Notion, open the page you want to export to, click <strong className="text-white">...</strong> &gt; <strong className="text-white">Connect to</strong> &gt; select your integration</li>
-                </ol>
-              </div>
-            </div>
-          </section>
+          <NotionSettings state={notion} onChange={setNotion} saved={!!settings?.notion_key_saved}
+            disabled={!settings || loading || !!loadError} />
 
           {/* Video Defaults */}
           <section className="p-5 bg-dark-surface border border-dark-border rounded-xl">

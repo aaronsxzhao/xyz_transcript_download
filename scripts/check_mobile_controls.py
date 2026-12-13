@@ -33,7 +33,7 @@ async def main():
  async with async_playwright() as p:
   browser=await p.webkit.launch() if args.webkit else await p.chromium.launch(executable_path=args.browser_path,args=['--no-sandbox'])
   for width in args.widths:
-   settings.update(llm_model='openai/gpt-oss-120b',llm_provider='groq',whisper_model='whisper-large-v3',llm_key_saved=False,whisper_key_saved=False,llm_base_url='',whisper_base_url='')
+   settings.update(notion_key_saved=False,llm_model='openai/gpt-oss-120b',llm_provider='groq',whisper_model='whisper-large-v3',llm_key_saved=False,whisper_key_saved=False,llm_base_url='',whisper_base_url='')
    holds={'read':None,'save':None,'test':None,'notion':None}
    probe_state={'gateway':False,'requests':0}
    notion={'failed':False,'submitted':0}
@@ -110,8 +110,15 @@ async def main():
      assert route.request.post_data_json=={'episode_ids':['reviewed']}
      await route.fulfill(status=503,content_type='application/json',body=json.dumps({'detail':'Synthetic cleanup unavailable'}))
      return
+    elif path=='/api/notion/token':
+     assert route.request.method=='PUT' and route.request.post_data_json=={'token':'synthetic-test-key'}
+     settings['notion_key_saved']=True
+     body={'saved':True}
+    elif path=='/api/notion/pages' and not settings['notion_key_saved']:
+     body={'configured':False,'pages':[]}
     elif path=='/api/notion/pages':body={'pages':[{'id':str(i),'title':f'Synthetic notebook {i} · 一个较长的笔记本名称','icon':'📄','url':'https://notion.so/target'} for i in range(12)]}
     elif path=='/api/notion/export-markdown':
+     assert 'x-notion-key' not in route.request.headers
      notion['submitted']+=1
      assert route.request.post_data_json['markdown'].strip()
      if holds['notion']:await holds['notion'].wait()
@@ -387,13 +394,20 @@ async def main():
      await page.add_style_tag(content='.app-shell button, .ui-scope button { font-size:18px !important; }')
      await inspect('enlarged-account-controls')
     if path in ['/viewer/bench','/videos/bench']:
-     # Configure the synthetic integration through the real in-tab save flow.
+     # Start with no integration for each independent reader scenario.
+     settings['notion_key_saved']=False
      await page.get_by_role('button',name='Export',exact=True).click()
      await page.get_by_role('button',name='Send to Notion',exact=True).click()
      await page.get_by_role('dialog',name='Export to Notion',exact=True).get_by_role('link',name='Settings',exact=True).click()
      await page.get_by_label('Integration Token',exact=True).fill('synthetic-test-key')
      await page.get_by_role('button',name='Save Notion integration token',exact=True).click()
+     saved=page.get_by_text('Saved for this account',exact=True)
+     await saved.wait_for()
      assert await page.evaluate("!JSON.stringify([localStorage,sessionStorage]).includes('synthetic-test-key')")
+     await page.reload()
+     await saved.wait_for()
+     assert await page.get_by_label('Integration Token',exact=True).input_value()==''
+     assert await page.get_by_role('button',name='Test Connection',exact=True).is_enabled()
      await page.go_back()
      await page.wait_for_url(origin+path)
      await page.get_by_role('button',name='Export',exact=True).click()
@@ -427,6 +441,7 @@ async def main():
      await page.set_viewport_size({'width':width,'height':844})
      holds['notion']=None
      notion.update(failed=False,submitted=0)
+     settings['notion_key_saved']=False
     if path=='/videos/bench':
      await page.get_by_role('button',name='More summary actions',exact=True).click()
      await inspect('reader-actions')

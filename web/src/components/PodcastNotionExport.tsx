@@ -9,7 +9,6 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { useDialog } from "../lib/reading";
-import { getNotionToken } from "../lib/notionSession";
 import {
   fetchNotionPages,
   exportMarkdownToNotion,
@@ -54,7 +53,7 @@ export default function PodcastNotionExport({
   );
 
   const request = useRef(0);
-  const hasNotionKey = !!getNotionToken();
+  const [hasNotionKey, setHasNotionKey] = useState(true);
   const targetLocked = notionExporting || !!notionResult?.ok || exportUnconfirmed;
 
   const openNotionModal = useCallback(async () => {
@@ -65,7 +64,10 @@ export default function PodcastNotionExport({
     setNotionLoading(true);
     try {
       const data = await fetchNotionPages();
-      if (attempt === request.current) setNotionPages(data.pages);
+      if (attempt === request.current) {
+        setHasNotionKey(data.configured !== false);
+        setNotionPages(data.pages);
+      }
     } catch (err) {
       if (attempt === request.current) {
         setNotionPages([]);
@@ -91,7 +93,10 @@ export default function PodcastNotionExport({
       setNotionLoading(true);
       try {
         const data = await fetchNotionPages(q || undefined);
-        if (attempt === request.current) setNotionPages(data.pages);
+        if (attempt === request.current) {
+          setHasNotionKey(data.configured !== false);
+          setNotionPages(data.pages);
+        }
       } catch (err) {
         if (attempt === request.current) {
           setNotionPages([]);
@@ -144,13 +149,13 @@ export default function PodcastNotionExport({
   }, [notionSelectedId, summary, duration, task, content, selectedVersion]);
 
   useEffect(() => {
-    if (hasNotionKey) void openNotionModal();
+    void openNotionModal();
     return () => {
       request.current++;
       if (notionSearchTimeout.current)
         clearTimeout(notionSearchTimeout.current);
     };
-  }, [openNotionModal, hasNotionKey]);
+  }, [openNotionModal]);
   return (
     <div
       ref={dialogRef}
@@ -205,7 +210,7 @@ export default function PodcastNotionExport({
                   >
                     Settings
                   </Link>{" "}
-                  and save it in the Notion section for this tab
+                  and save the token under Notion Export for your account
                 </li>
                 <li>Share target pages with your integration in Notion</li>
               </ol>

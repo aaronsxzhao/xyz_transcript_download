@@ -1,9 +1,7 @@
-import {authFetch,parseApiResponseAsJson} from './api'
+import {ApiError, assertSessionGeneration as assertOwner, authFetch, parseApiResponseAsJson, type VideoTask, type NotionPage} from './api'
 import {requestWithDeadline} from './requestDeadline'
 import {getAuthGeneration} from './auth'
-import {getNotionToken} from './notionSession'
-function assertOwner(generation:number){if(generation!==getAuthGeneration())throw new DOMException('Account changed','AbortError')}
-import type {VideoTask} from './api'
+
 export function buildNotionExportMarkdown(task: VideoTask, content: string, selectedVersion = ''): string {
   const lines: string[] = []
   const title = task.title?.trim() || 'Untitled Video Note'
@@ -45,15 +43,15 @@ export function buildNotionExportMarkdown(task: VideoTask, content: string, sele
 
 
 export async function submitNotionExport(path: string, body: object): Promise<{ url: string; page_id: string; title: string }> {
-  const generation=getAuthGeneration(),key=getNotionToken()
+  const generation=getAuthGeneration()
   return requestWithDeadline(async signal => {
     assertOwner(generation)
     const res = await authFetch(`/api/notion/${path}`, {
       method: 'POST',
+      redirect: 'error',
       signal,
       headers: {
         'Content-Type': 'application/json',
-        'X-Notion-Key': key,
       },
       body: JSON.stringify(body),
     })
@@ -66,8 +64,69 @@ export async function submitNotionExport(path: string, body: object): Promise<{ 
 }
 
 
-export async function fetchNotionPages(query?:string):Promise<{pages:import('./api').NotionPage[]}> {
-  const params=query ? `?query=${encodeURIComponent(query)}` : ''
-  const res=await authFetch(`/api/notion/pages${params}`,{headers:{'X-Notion-Key':getNotionToken()}})
-  return parseApiResponseAsJson(res,'Failed to fetch Notion pages')
+export async function fetchNotionPages(query?: string, draft?: string) {
+  const generation = getAuthGeneration()
+  const params = query ? '?query=' + encodeURIComponent(query) : ''
+  const res = await authFetch('/api/notion/pages' + params, {
+    headers: draft ? {'X-Notion-Key': draft} : {},
+    redirect: 'error',
+    cache: 'no-store',
+  })
+  const result = await parseApiResponseAsJson<{pages: NotionPage[]; configured?: boolean}>(res, 'Failed to fetch Notion pages')
+  assertOwner(generation)
+  if (!Array.isArray(result.pages)) throw new Error('Could not load Notion pages. Try again.')
+  return result
+}
+
+export async function updateNotionToken(token: string | null) {
+  const generation = getAuthGeneration()
+  const res = await authFetch('/api/notion/token', {
+    redirect: 'error',
+    ...(token === null ? {method: 'DELETE'} : {
+      method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({token}),
+    }),
+  })
+  const result = await parseApiResponseAsJson<{saved: boolean}>(res, 'Could not update Notion settings')
+  assertOwner(generation)
+  if (result.saved !== (token !== null)) throw new Error('Notion settings update was not confirmed.')
+  return result.saved
+}
+
+export type NotionAction = 'save' | 'test' | 'remove'
+export interface NotionState {
+  draft: string
+  pending?: NotionAction
+  saved?: boolean
+  message?: string
+  error?: boolean
+}
+
+// Keep the settings form in the startup document. Load these handlers only
+// after an explicit action, just like the reader's export tools.
+export async function runNotionAction(action: NotionAction, state: NotionState): Promise<NotionState> {
+  const draft = state.draft.trim()
+  if (draft && !/^[\x21-\x7e]{1,4096}$/.test(draft)) {
+    return {...state, error: true, message: 'Enter a valid Notion integration token.'}
+  }
+  try {
+    if (action !== 'test') {
+      const saved = await updateNotionToken(action === 'remove' ? null : draft)
+      return {draft: '', saved, message: saved ? 'Token saved.' : 'Token removed.'}
+    }
+    const data = await fetchNotionPages(undefined, draft || undefined)
+    if (data.configured === false) {
+      return {draft: '', saved: false, error: true, message: 'No token is saved. Add a token to connect.'}
+    }
+    const count = data.pages.length
+    return {...state, error: false, message:
+      'Connected. Found ' + count + ' accessible page' + (count === 1 ? '.' : 's.') +
+      (draft ? ' Save to use this token for exports.' : '')}
+  } catch (err) {
+    // Never render a reflected token or an untrusted gateway response.
+    const message = action !== 'test' ? 'Change not confirmed. Refresh to check before retrying.'
+      : err instanceof ApiError && !draft && err.status === 422
+        ? 'The saved token cannot be used. Replace it and test again.'
+        : 'Could not connect. Check your token and try again.'
+    return {...state, error: true, message}
+  }
 }

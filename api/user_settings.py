@@ -1,4 +1,4 @@
-"""Persist model preferences without changing another account's defaults."""
+"""Persist account preferences and encrypted credentials."""
 import json
 import sqlite3
 import threading
@@ -10,6 +10,10 @@ from config import DATABASE_PATH, USE_SUPABASE, WHISPER_MODE, WHISPER_LOCAL_MODE
 
 SETTING_KEYS = {"summary_generation_mode", "llm_reasoning_effort", "llm_service_tier", "whisper_model", "llm_model", "llm_provider", "transcription_provider", "llm_base_url", "whisper_base_url"}
 SECRET_KEYS = {"llm_api_key", "whisper_api_key"}
+# Notion is independent of model configuration. Never open its secret while
+# preparing a summary, transcription job or settings response.
+NOTION_FIELD = "notion_api_key"
+NOTION_CIPHERTEXT = NOTION_FIELD + "_encrypted"
 _settings_locks = WeakValueDictionary()
 _settings_locks_guard = threading.Lock()
 
@@ -54,6 +58,7 @@ def get_user_settings(user_id: Optional[str]) -> dict:
         defaults["whisper_model"] = WHISPER_LOCAL_MODEL
     saved = _load_preferences(user_id)
     settings = {**defaults, **{k: v for k, v in saved.items() if k in SETTING_KEYS}}
+    settings["notion_key_saved"] = bool(saved.get(NOTION_CIPHERTEXT))
     from api.model_credentials import decrypt_key
     for field in SECRET_KEYS:
         try:
@@ -81,6 +86,14 @@ def _save_user_settings(user_id: str, settings: dict) -> dict:
     from api.model_credentials import encrypt_key
     for field in SECRET_KEYS:
         preferences[field + "_encrypted"] = encrypt_key(user_id, field, settings[field]) if field in settings else saved.get(field + "_encrypted", "")
+    if saved.get(NOTION_CIPHERTEXT):
+        preferences[NOTION_CIPHERTEXT] = saved[NOTION_CIPHERTEXT]
+    _store_preferences(user_id, preferences)
+    # A save acknowledgement describes the persisted row, not its pre-save draft.
+    return get_user_settings(user_id)
+
+
+def _store_preferences(user_id: str, preferences: dict) -> None:
     if USE_SUPABASE:
         from api.supabase_client import get_supabase_admin_client
         client = get_supabase_admin_client()
@@ -92,5 +105,27 @@ def _save_user_settings(user_id: str, settings: dict) -> dict:
             conn.execute("CREATE TABLE IF NOT EXISTS user_settings (user_id TEXT PRIMARY KEY, preferences TEXT NOT NULL)")
             conn.execute("INSERT INTO user_settings VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET preferences = excluded.preferences",
                          (user_id, json.dumps(preferences)))
-    # A save acknowledgement describes the persisted row, not its pre-save draft.
-    return get_user_settings(user_id)
+
+
+def load_notion_token(user_id: str) -> str:
+    from api.model_credentials import decrypt_key
+    if not user_id:
+        raise ValueError("Missing account")
+    return decrypt_key(user_id, NOTION_FIELD, _load_preferences(user_id).get(NOTION_CIPHERTEXT, ""))
+
+
+def save_notion_token(user_id: str, token: Optional[str]) -> None:
+    """Only an explicit deletion passes None. Preserve all other preferences."""
+    from api.model_credentials import encrypt_key
+    if not user_id or token == "":
+        raise ValueError("Missing account or token")
+    with account_settings_lock(user_id):
+        preferences = dict(_load_preferences(user_id))
+        preferences.pop(NOTION_FIELD, None)
+        if token is None:
+            preferences.pop(NOTION_CIPHERTEXT, None)
+        else:
+            preferences[NOTION_CIPHERTEXT] = encrypt_key(user_id, NOTION_FIELD, token)
+        _store_preferences(user_id, preferences)
+        if load_notion_token(user_id) != (token or ""):
+            raise RuntimeError("Notion setting could not be confirmed")
