@@ -5,7 +5,7 @@ import { clearTokens, getAccessToken, getAuthConfig, refreshToken, signIn } from
 import { getCache, setCache } from '../src/lib/cache'
 import { getAccountId, getPreference, setPreference } from '../src/lib/preferences'
 import { clearLegacyNotionTokens } from '../src/lib/notionSession'
-import { updateNotionToken, fetchNotionPages, submitNotionExport } from '../src/lib/notionExport'
+import { updateNotionToken, fetchNotionPages, submitNotionExport, runNotionAction } from '../src/lib/notionExport'
 import { getViewCount, markSeen } from '../src/lib/seen'
 
 function seed(owner: string, token = 'old') {
@@ -70,6 +70,25 @@ describe('account isolation', () => {
     await expect(updateNotionToken(null)).resolves.toBe(false)
     expect(sends.mock.calls[3][1].method).toBe('DELETE')
     expect(JSON.stringify([localStorage, sessionStorage])).not.toMatch(/test-only|replacement/)
+  })
+
+  it('preserves a previously saved integration on a failed test or write', async () => {
+    seed('owner-a')
+    const sends = vi.fn()
+      .mockResolvedValueOnce(Response.json({detail:'private-input'},{status:422}))
+      .mockResolvedValueOnce(Response.json({saved:false}))
+      .mockResolvedValueOnce(Response.json({saved:true}))
+    vi.stubGlobal('fetch', sends)
+    const state = {draft:'private-input',saved:true}
+    const invalid = await runNotionAction('save',{...state,draft:'bad\nvalue'})
+    expect(invalid.error).toBe(true)
+    expect(sends).not.toHaveBeenCalled()
+    const checked = await runNotionAction('test', state)
+    expect(checked).toMatchObject({...state,error:true})
+    expect(checked.message).not.toContain(state.draft)
+    expect(sends.mock.calls[0][0]).toBe('/api/notion/pages')
+    expect(await runNotionAction('save', state)).toMatchObject({...state,error:true})
+    expect(await runNotionAction('save', state)).toMatchObject({draft:'',saved:true})
   })
 
   it('rejects a late Notion receipt after sign-out', async () => {

@@ -1,4 +1,4 @@
-import {assertSessionGeneration as assertOwner, authFetch, parseApiResponseAsJson, type VideoTask, type NotionPage} from './api'
+import {ApiError, assertSessionGeneration as assertOwner, authFetch, parseApiResponseAsJson, type VideoTask, type NotionPage} from './api'
 import {requestWithDeadline} from './requestDeadline'
 import {getAuthGeneration} from './auth'
 
@@ -90,4 +90,43 @@ export async function updateNotionToken(token: string | null) {
   assertOwner(generation)
   if (result.saved !== (token !== null)) throw new Error('Notion settings update was not confirmed.')
   return result.saved
+}
+
+export type NotionAction = 'save' | 'test' | 'remove'
+export interface NotionState {
+  draft: string
+  pending?: NotionAction
+  saved?: boolean
+  message?: string
+  error?: boolean
+}
+
+// Keep the settings form in the startup document. Load these handlers only
+// after an explicit action, just like the reader's export tools.
+export async function runNotionAction(action: NotionAction, state: NotionState): Promise<NotionState> {
+  const draft = state.draft.trim()
+  if (draft && !/^[\x21-\x7e]{1,4096}$/.test(draft)) {
+    return {...state, error: true, message: 'Enter a valid Notion integration token.'}
+  }
+  try {
+    if (action !== 'test') {
+      const saved = await updateNotionToken(action === 'remove' ? null : draft)
+      return {draft: '', saved, message: saved ? 'Token saved.' : 'Token removed.'}
+    }
+    const data = await fetchNotionPages(undefined, draft || undefined)
+    if (data.configured === false) {
+      return {draft: '', saved: false, error: true, message: 'No token is saved. Add a token to connect.'}
+    }
+    const count = data.pages.length
+    return {...state, error: false, message:
+      'Connected. Found ' + count + ' accessible page' + (count === 1 ? '.' : 's.') +
+      (draft ? ' Save to use this token for exports.' : '')}
+  } catch (err) {
+    // Never render a reflected token or an untrusted gateway response.
+    const message = action !== 'test' ? 'Change not confirmed. Refresh to check before retrying.'
+      : err instanceof ApiError && !draft && err.status === 422
+        ? 'The saved token cannot be used. Replace it and test again.'
+        : 'Could not connect. Check your token and try again.'
+    return {...state, error: true, message}
+  }
 }

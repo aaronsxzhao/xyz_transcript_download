@@ -1,16 +1,7 @@
 import { Activity, ExternalLink, Link, Loader2, Save } from 'lucide-react'
-import { ApiError } from '../lib/api'
+import { notionTool } from '../lib/api'
+import type { NotionAction, NotionState } from '../lib/notionExport'
 import { getAuthGeneration } from '../lib/auth'
-import { fetchNotionPages, updateNotionToken } from '../lib/notionExport'
-
-type Action = 'save' | 'test' | 'remove'
-export interface NotionState {
-  draft: string
-  pending?: Action
-  saved?: boolean
-  message?: string
-  error?: boolean
-}
 
 interface Props {
   state: NotionState
@@ -25,41 +16,19 @@ export default function NotionSettings({state, onChange, saved, disabled}: Props
   const busy = disabled || !!state.pending
   const button = 'inline-flex items-center justify-center gap-2 px-3 py-2 bg-dark-hover hover:bg-dark-border text-white rounded-lg text-sm disabled:opacity-50'
 
-  async function perform(action: Action) {
+  async function perform(action: NotionAction) {
     if (busy) return
-    if (draft && !/^[\x21-\x7e]{1,4096}$/.test(draft)) {
-      onChange({...state, error: true, message: 'Enter a valid Notion integration token.'})
-      return
-    }
     if (action === 'remove' && !window.confirm('Remove the saved Notion token from this account?')) return
     const generation = getAuthGeneration()
     onChange({...state, pending: action, message: undefined})
     try {
-      if (action === 'test') {
-        const data = await fetchNotionPages(undefined, draft || undefined)
-        if (generation !== getAuthGeneration()) return
-        if (data.configured === false) {
-          onChange({draft: '', saved: false, error: true, message: 'No token is saved. Add a token to connect.'})
-          return
-        }
-        const count = data.pages.length
-        onChange({...state, error: false, message:
-          'Connected. Found ' + count + ' accessible page' + (count === 1 ? '.' : 's.') +
-          (draft ? ' Save to use this token for exports.' : '')})
-      } else {
-        const saved = await updateNotionToken(action === 'remove' ? null : draft)
-        if (generation === getAuthGeneration()) {
-          onChange({draft: '', saved, message: saved ? 'Token saved.' : 'Token removed.'})
-        }
+      const tool = await notionTool()
+      const result = await tool.runNotionAction(action, state)
+      if (generation === getAuthGeneration()) onChange(result)
+    } catch {
+      if (generation === getAuthGeneration()) {
+        onChange({...state, error: true, message: 'Could not load Notion tools. Try again.'})
       }
-    } catch (err) {
-      if (generation !== getAuthGeneration()) return
-      // Never render a reflected token or an untrusted gateway response.
-      const message = action !== 'test' ? 'Change not confirmed. Refresh to check before retrying.'
-        : err instanceof ApiError && !draft && err.status === 422
-          ? 'The saved token cannot be used. Replace it and test again.'
-          : 'Could not connect. Check your token and try again.'
-      onChange({...state, error: true, message})
     }
   }
 

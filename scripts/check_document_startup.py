@@ -76,6 +76,7 @@ async def check(browser, dist, label, output=None):
                 assert not errors,errors
                 if name=='settings':
                     await page.wait_for_function("!document.querySelector('select[aria-label=\"Summary provider\"]').disabled")
+                    await page.get_by_label('Integration Token', exact=True).wait_for(timeout=2000)
                     assert not denied,denied
                     await page.get_by_role('link',name='Library',exact=True).click()
                     await page.locator('input[aria-label="Search saved notes"]').wait_for(timeout=2000)

@@ -896,7 +896,7 @@ export interface NotionPage {
   url: string
 }
 
-async function notionTool() {
+export async function notionTool() {
   const generation=getAuthGeneration()
   const tool=await requestWithDeadline(()=>import('./notionExport'))
   assertSessionGeneration(generation)

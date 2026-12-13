@@ -10,8 +10,8 @@ const DataRecovery = lazy(() => import('../components/DataRecovery'))
 const TranscriptMaintenance = lazy(() => import('../components/TranscriptMaintenance'))
 import { useAuth } from '../contexts/AuthContext'
 import { getAccountId, getPreference, setPreference } from '../lib/preferences'
-import type { NotionState } from '../components/NotionSettings'
-const NotionSettings = lazy(() => import('../components/NotionSettings'))
+import NotionSettings from '../components/NotionSettings'
+import type { NotionState } from '../lib/notionExport'
 import { isYouTubeCookieFile } from '../lib/cookieFormat'
 import { CacheKeys, getCache, setCache } from '../lib/cache'
 import { usePageTiming } from '../lib/pageTiming'
@@ -683,10 +683,8 @@ export default function Settings() {
             />
           </section>
 
-          <OptionalTool fallback={<p role="status">Loading Notion settings…</p>}>
-            <NotionSettings state={notion} onChange={setNotion} saved={!!settings?.notion_key_saved}
-              disabled={!settings || loading || !!loadError} />
-          </OptionalTool>
+          <NotionSettings state={notion} onChange={setNotion} saved={!!settings?.notion_key_saved}
+            disabled={!settings || loading || !!loadError} />
 
           {/* Video Defaults */}
           <section className="p-5 bg-dark-surface border border-dark-border rounded-xl">
