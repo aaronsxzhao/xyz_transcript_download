@@ -278,7 +278,7 @@ def test_media_uses_existing_summary_pipeline_and_retains_original_post(worker,m
 
 
 @pytest.mark.parametrize('article, existing_note', [(True, False), (False, False), (True, True)])
-def test_ffmpeg_failure_saves_new_article_text_without_replacing_a_saved_note(worker, monkeypatch, article, existing_note):
+def test_article_embeds_skip_video_processing_without_replacing_a_saved_note(worker, monkeypatch, article, existing_note):
     from video_downloader import VideoDownloadError, VideoMetadata
 
     db, task_id, run = worker
@@ -308,21 +308,42 @@ def test_ffmpeg_failure_saves_new_article_text_without_replacing_a_saved_note(wo
     run()
 
     task = db.get_task(task_id, 'owner')
-    downloader.download_audio.assert_called_once()
     summarize.assert_not_called()
     if article and not existing_note:
+        downloader.get_metadata.assert_not_called()
+        downloader.download_audio.assert_not_called()
         assert task['status'] == 'success' and task['style'] == 'original'
         assert task['formats'] == ['original'] and task['model'] == '' and task['error'] == ''
         assert 'Final paragraph.' in task['markdown'] and video_url in task['markdown']
-        assert 'could not be transcribed' in task['markdown']
+        assert 'could not be transcribed' not in task['markdown']
         assert len(db.get_versions(task_id)) == 1
     else:
+        downloader.download_audio.assert_called_once()
         assert task['status'] == 'failed' and task['error'] == 'FFMPEG_MISSING'
         if existing_note:
             assert task['markdown'] == 'Previously saved summary.'
             assert len(db.get_versions(task_id)) == 1
         else:
             assert not task['markdown'] and not db.get_versions(task_id)
+
+
+def test_retry_x_article_discards_unpublished_clip_draft_and_transcript(worker, monkeypatch):
+    db, task_id, run = worker
+    db.update_task(task_id, {'markdown':'Partial summary', 'duration':47,
+        'transcript_json':json.dumps({'text':'Stale clip transcript. ' * 10})})
+    article = {'title':'Article', 'content':{'blocks':[{'text':'Complete article.'}]},
+        'media_entities':[{'media_id':'clip','media_info':{'__typename':'ApiVideo',
+            'variants':[{'url':'https://video.twimg.com/demo.mp4?tag=29'}], 'duration_millis':46666}}]}
+    monkeypatch.setattr(social, '_json', lambda *a: {'code':200,'status':{'article':article}})
+    model = Mock(side_effect=AssertionError('Article imports do not need a model'))
+    monkeypatch.setattr('api.llm_settings.resolve_llm_settings', model)
+    run()
+    task = db.get_task(task_id, 'owner')
+    model.assert_not_called()
+    assert task['status'] == 'success' and task['style'] == 'original'
+    assert 'Complete article.' in task['markdown'] and 'Partial summary' not in task['markdown']
+    assert '[Article video](https://video.twimg.com/demo.mp4?tag=29)' in task['markdown']
+    assert not task.get('transcript') and task['duration'] == 0
 
 
 def test_direct_article_jsonld_keeps_exposed_cover_and_publication_date(monkeypatch):

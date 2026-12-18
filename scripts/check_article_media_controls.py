@@ -20,9 +20,11 @@ async def main():
      for theme in ['light','dark']:
       context=await context_for(browser,width);await context.add_init_script(f"localStorage.setItem('xyz:design','{design}');localStorage.setItem('xyz:color-theme','{theme}')")
       task,_=fixtures();task.update(id='article',platform='web',style='original',title='Article media controls',error='',source_metadata={'type':'article'},markdown='# Article media controls\n\n[Audio recording](https://example.com/demo.wav)\n\n[Unavailable recording](https://example.com/unavailable.wav)\n\n[Video demonstration](https://example.com/demo.mp4)')
-      reads=[]
+      reads=[];video_referrers=[]
       async def media(route):
        reads.append(route.request.url)
+       if route.request.url.endswith('/demo.mp4'):
+        video_referrers.append(route.request.headers.get('referer'))
        if route.request.url.endswith('/demo.wav'):await route.fulfill(content_type='audio/wav',body=audio.getvalue())
        else:await route.fulfill(status=404,body='Not found')
       await context.route('https://example.com/**',media)
@@ -36,6 +38,10 @@ async def main():
       geometry=await players.evaluate_all('(els)=>els.map(e=>({height:e.getBoundingClientRect().height,width:e.getBoundingClientRect().width,controls:e.controls,preload:e.preload}))')
       assert len(geometry)==2 and all(v['height']>=native_height and v['width']>200 and v['controls'] and v['preload']=='none' for v in geometry),geometry
       assert not any(url.endswith('.wav') for url in reads),reads
+      # X's video CDN rejects cross-site referrers, including on GIFs served as MP4.
+      await page.locator('.article-native-media video').evaluate('e=>e.load()')
+      await page.locator('.article-native-media video').locator('..').get_by_role('status').wait_for()
+      assert video_referrers and not any(video_referrers),video_referrers
       await players.first.focus();assert await players.first.evaluate('e=>document.activeElement===e')
       await players.first.evaluate('e=>e.load()');await page.wait_for_function("document.querySelector('audio').readyState>=1")
       assert await players.first.evaluate('e=>e.getBoundingClientRect().height')>=native_height

@@ -19,6 +19,13 @@ it('formats saved notes without a second processing UI or requiring a completed 
  expect(node.textContent).not.toContain('Processing failed')
 })
 
+it('plays X clips in the original article of an existing saved summary',async()=>{
+ const url='https://video.twimg.com/demo.mp4?tag=29'
+ await act(async()=>root.render(<MarkdownPreview markdown={'Summary\n\n> [Article video]('+url+')'}/>))
+ expect(node.querySelector('blockquote video')?.src).toBe(url)
+ expect(node.querySelector('blockquote a')?.href).toBe(url)
+})
+
 it('handles malformed source anchors without throwing and still scrolls valid anchors',async()=>{
  const scroll=vi.fn();vi.stubGlobal('scrollTo',vi.fn())
  await act(async()=>root.render(<MarkdownPreview markdown={'[Broken](#%ZZ)\n\n[Working](#next)\n\n## Next'}/>))
