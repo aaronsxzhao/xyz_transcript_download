@@ -2,6 +2,7 @@ import type {} from 'remark-parse'
 import type { Processor } from 'unified'
 import type { Construct } from 'micromark-util-types'
 
+import {renderXMedia} from '../ArticleMedia'
 import ReaderScreenshot from '../ReaderScreenshot'
 import { Children, lazy, memo, Suspense, useEffect, useState } from 'react'
 import { wideList } from '../../lib/listLayout'
@@ -117,6 +118,8 @@ const NoteMarkdown = memo(function NoteMarkdown({ markdown,readerTitle }: { mark
                 },
                 a({ href, children }) {
                   const text = String(children)
+                  const media = href && renderXMedia(href, text)
+                  if (media) return media
                   const isTimestamp = /^▶/.test(text) || /原片/.test(text)
                   if (isTimestamp && href) {
                     return (

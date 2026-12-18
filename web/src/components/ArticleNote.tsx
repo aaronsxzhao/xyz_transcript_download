@@ -5,6 +5,7 @@ import ReadableMarkdown, {hasImage} from './ReadableMarkdown'
 import {inlineNoteText} from '../lib/noteMarkdown'
 import {Link} from 'react-router-dom'
 import {detectContentPlatform} from '../lib/contentLinks'
+import {ArticleMedia, articleMediaKind, renderXMedia} from './ArticleMedia'
 import './ArticleNote.css'
 
 export function articleEmbed(href:string):{src:string;name:string;audio?:boolean}|null {
@@ -26,29 +27,6 @@ export function articleEmbed(href:string):{src:string;name:string;audio?:boolean
     if(spotify)return {src:`https://open.spotify.com/embed/${spotify[1]}/${spotify[2]}`,name:'Spotify',audio:true}
   } catch { /* Malformed destinations remain ordinary links. */ }
   return null
-}
-
-export function articleMediaKind(href:string):'video'|'audio'|'image'|null {
-  try {
-    const url=new URL(href)
-    if(url.protocol!=='https:'||url.username||url.password||url.port)return null
-    const path=url.pathname.toLowerCase()
-    if(/\.(mp4|webm|ogv|mov)$/.test(path))return 'video'
-    if(/\.(mp3|m4a|ogg|wav)$/.test(path))return 'audio'
-    if(/\.gif$/.test(path))return 'image'
-  } catch { /* Unsupported destinations remain source links. */ }
-  return null
-}
-
-function ArticleMedia({href,label,kind}:{href:string;label:string;kind:'video'|'audio'|'image'}) {
-  const [failed,setFailed]=useState(false)
-  return <figure className="article-native-media">
-    {kind==='video'?<video src={href} controls playsInline preload="metadata" aria-label={label} onError={()=>setFailed(true)}/>:
-     kind==='audio'?<audio src={href} controls preload="none" aria-label={label} onError={()=>setFailed(true)}/>:
-     <img src={href} alt={label} loading="lazy" onError={()=>setFailed(true)}/>}
-    {failed&&<p role="status">This media could not load. Open the original below.</p>}
-    <figcaption><a href={href} target="_blank" rel="noopener noreferrer">{label} ↗</a></figcaption>
-  </figure>
 }
 
 function ArticleLink({href,label,related}:{href:string;label:string;related?:string}) {
@@ -105,7 +83,7 @@ export default function ArticleNote({markdown,attachments=[],readerTitle,readerM
   const remaining=attachments.filter(item=>!inlineMedia.has(item.url))
   return <>
     {remaining.length>0&&<section aria-label="Article media" className="reader-utility-panel mb-4"><h2>Media in this article</h2><p className="text-sm text-gray-400">The complete article is retained below. Process a recording separately when you want its transcript and notes.</p>{remaining.map((item,index)=>articleMediaKind(item.url)?<ArticleLink key={item.url+index} href={item.url} label={item.title||'Article media'}/>:<div key={item.url+index} className="flex flex-wrap items-center gap-3 mt-3"><a href={item.url} target="_blank" rel="noopener noreferrer">{item.title||'Open media'} ↗</a>{(item.kind==='audio'||item.kind==='video'||['youtube','bilibili','douyin','kuaishou'].includes(detectContentPlatform(item.url)))&&<Link className="reader-action" to={'/videos?import='+encodeURIComponent(item.url)}>Process {item.kind==='audio'?'audio':'video'}</Link>}</div>)}</section>}
-    <article data-rendering="plain" aria-label="Readable note" className="note-prose prose prose-invert max-w-none"><ReadableMarkdown markdown={displayMarkdown} readerTitle={readerTitle} readerMeta={readerMeta} imageSources={articleImageSources} renderParagraph={(paragraph,index)=>{
+    <article data-rendering="plain" aria-label="Readable note" className="note-prose prose prose-invert max-w-none"><ReadableMarkdown markdown={displayMarkdown} renderLink={renderXMedia} readerTitle={readerTitle} readerMeta={readerMeta} imageSources={articleImageSources} renderParagraph={(paragraph,index)=>{
       const [first,separator,second]=paragraph.tokens
       if(paragraph.tokens.length===3&&first?.type==='link'&&inlineNoteText(first.tokens||[])==='Original source'&&separator?.type==='text'&&separator.text===' · '&&second?.type==='link'&&inlineNoteText(second.tokens||[])==='Linked source'&&/^https?:\/\//i.test(first.href)&&/^https?:\/\//i.test(second.href))return <ArticleLink key={index+first.href} href={first.href} label="Original post" related={second.href}/>
       const link=paragraph.tokens.length===1?paragraph.tokens[0]:null;return link?.type==='link'&&link.tokens&&/^https?:\/\//i.test(link.href)&&!hasImage(link.tokens)?<ArticleLink key={index+link.href} href={link.href} label={inlineNoteText(link.tokens)}/>:null}}/></article>

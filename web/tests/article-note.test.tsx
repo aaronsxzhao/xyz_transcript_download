@@ -97,6 +97,28 @@ it('plays original article demonstrations inline without processing or duplicate
  expect(node.querySelector('a')?.href).toBe(url)
 })
 
+it('plays X animations in prose and keeps regular clips user-controlled',async()=>{
+ const url='https://video.twimg.com/demo.mp4?tag=29'
+ const markdown='Before [Animation]('+url+') after.\n\n[Article video]('+url+')\n\n[Animation](https://video.twimg.com.example.org/demo.mp4) in prose.'
+ await act(async()=>root.render(<ArticleNote markdown={markdown}/>))
+ const videos=node.querySelectorAll('video')
+ expect(videos).toHaveLength(2)
+ expect(videos[0].src).toBe(url)
+ expect(videos[0].muted && videos[0].autoplay && videos[0].loop && videos[0].playsInline).toBe(true)
+ expect(videos[1].controls && !videos[1].autoplay && !videos[1].loop).toBe(true)
+ expect(node.textContent).toContain('after.')
+})
+
+it('respects reduced motion for X animations',async()=>{
+ vi.stubGlobal('matchMedia',()=>({matches:true}))
+ try {
+  await act(async()=>root.render(<ArticleNote markdown="[Animation](https://video.twimg.com/animation.mp4)"/>))
+  const video=node.querySelector('video')!
+  expect(video.autoplay).toBe(false)
+  expect(video.controls).toBe(true)
+ } finally { vi.unstubAllGlobals() }
+})
+
 it('shows attachment-only demonstrations and GIF links without queueing processing',async()=>{
  await act(async()=>root.render(<ArticleNote markdown={'[Animation](https://example.com/demo.gif)'} attachments={[{url:'https://example.com/demo.webm',kind:'video',title:'Demonstration'}]}/>))
  expect(node.querySelector('img')?.src).toBe('https://example.com/demo.gif')

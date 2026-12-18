@@ -351,15 +351,13 @@ def _discover_channel_videos(
         logger.error(f"Channel discovery failed for '{channel}': {e}")
 
 
-def _save_original_source(db, task_id, user_id, source, *, embedded_media_unavailable=False):
+def _save_original_source(db, task_id, user_id, source):
     from processing_execution import assert_lease
 
     if is_video_task_cancelled(task_id):
         raise VideoCancelledException('Cancelled')
     assert_lease()
     markdown = source.markdown()
-    if embedded_media_unavailable:
-        markdown += '\n\n> Embedded video could not be transcribed. Open the original X Article to play it.'
     db.update_task(task_id, {'style':'original','formats':['original'],'model':'','duration':0,'transcript_json':''})
     _update_task_status(db, task_id, 'saving', 95, 'Saving original text — no AI summarization…', user_id)
     db.complete_task(task_id, markdown, 'original', '', user_id)
@@ -436,7 +434,14 @@ def process_video_note_sync(
                 'channel':social_source.publication or social_source.author or platform,'channel_url':social_source.author_url or social_source.url,'published_at':social_source.published})
             if platform in ('web', 'substack'):
                 db.update_task(task_id, {'source_metadata':social_source.metadata()})
-            if not social_source.media:
+            # X Article clips are inline illustrations. A failed import can have
+            # streamed Markdown but no saved version. Keep explicit regeneration
+            # of previously published video summaries on the existing path.
+            article_import = platform == 'twitter' and social_source.is_article and (
+                style == 'original' or not saved_task.get('markdown')
+                or not db.get_versions(task_id, include_content=False)
+            )
+            if not social_source.media or article_import:
                 _save_original_source(db, task_id, user_id, social_source)
                 return
             if all(item['kind']=='audio' for item in social_source.media):
@@ -766,10 +771,6 @@ def process_video_note_sync(
                 try:
                     audio_path = downloader.download_audio(url, task_id, quality, progress_callback=audio_progress)
                 except VideoDownloadError as e:
-                    if (e.error_code == 'FFMPEG_MISSING' and platform == 'twitter'
-                            and social_source and social_source.is_article and not preserve_existing_note):
-                        _save_original_source(db, task_id, user_id, social_source, embedded_media_unavailable=True)
-                        return
                     _update_task_status(db, task_id, "failed", 0, str(e), user_id,
                                         error=e.error_code)
                     return
