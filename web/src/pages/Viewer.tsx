@@ -1,3 +1,4 @@
+import ExportTranscriptOption from "../components/ExportTranscriptOption";
 import SourceAccessNotice, {
   sourceBlocked,
 } from "../components/SourceAccessNotice";
@@ -113,6 +114,7 @@ export default function Viewer() {
       !summary.quality_warning &&
       activeTab === "summary",
   );
+  const [includeQuotes, setIncludeQuotes] = useState(true);
   const [notionOpen, setNotionOpen] = useState(false);
   const loadTranscript = useCallback(async () => {
     const requestedEid = eid;
@@ -276,10 +278,10 @@ export default function Viewer() {
     }
   }
 
-  const getMarkdown = async () => {
+  const getMarkdown = async (quotes = true) => {
     if (!summary) return "";
     const {summaryToMarkdown}=await import("../lib/podcastMarkdown");
-    return summaryToMarkdown(summary, transcript?.duration);
+    return summaryToMarkdown(summary, transcript?.duration, quotes);
   };
 
   const handleCopy = async () => {
@@ -321,7 +323,7 @@ export default function Viewer() {
     if (!summary) return;
     setActionError("");
     try {
-      const md = await getMarkdown();
+      const md = await getMarkdown(includeQuotes);
       const {downloadMarkdown} = await import('../lib/markdownDownload');
       downloadMarkdown(md, summary?.title || "summary");
     } catch { setActionError("Could not prepare Markdown download. Please retry."); }
@@ -332,7 +334,7 @@ export default function Viewer() {
     setActionError("");
     setPdfLoading(true);
     try {
-      const md = await getMarkdown();
+      const md = await getMarkdown(includeQuotes);
       const { printPodcast } = await import("../lib/podcastPrint");
       await printPodcast(md, summary?.title || "Summary");
     } catch (e) {
@@ -457,6 +459,7 @@ export default function Viewer() {
                   )
                 }
               >
+                <ExportTranscriptOption quotes checked={includeQuotes} onChange={setIncludeQuotes} />
                 <button onClick={handleDownloadMd} title="Download .md">
                   <Download size={16} />
                   Markdown
@@ -481,6 +484,7 @@ export default function Viewer() {
                   <ExternalLink size={16} />
                   Send to Notion
                 </button>
+                <hr className="border-[var(--ui-border)]" />
                 <button onClick={() => {
                   if (eid && !openSummaryExport(eid)) setActionError("Allow pop-ups to open the HTML export, then try again.");
                 }}>
@@ -764,6 +768,7 @@ export default function Viewer() {
           <PodcastNotionExport
             summary={summary}
             duration={transcript?.duration}
+            includeQuotes={includeQuotes}
             onClose={() => setNotionOpen(false)}
             fallback={<p role="status">Loading export…</p>}
           />

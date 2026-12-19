@@ -18,11 +18,14 @@ import {
   type NotionPage,
 } from "../lib/api";
 import { buildNotionExportMarkdown } from "../lib/notionExport";
+import { videoExportMarkdown } from "../lib/transcriptExport";
 import { summaryToMarkdown } from "../lib/podcastMarkdown";
 
 export default function PodcastNotionExport({
   summary,
   duration,
+  includeQuotes = true,
+  videoTranscript,
   task,
   content,
   selectedVersion = '',
@@ -30,6 +33,8 @@ export default function PodcastNotionExport({
 }: {
   summary?: Summary;
   duration?: number;
+  includeQuotes?: boolean;
+  videoTranscript?: string;
   task?: VideoTask;
   content?: string;
   selectedVersion?: string;
@@ -120,8 +125,8 @@ export default function PodcastNotionExport({
     setNotionResult(null);
     try {
       const md = summary
-        ? summaryToMarkdown(summary, duration)
-        : buildNotionExportMarkdown(task!, content || "", selectedVersion);
+        ? summaryToMarkdown(summary, duration, includeQuotes)
+        : buildNotionExportMarkdown(task!, videoExportMarkdown(content || "", videoTranscript), selectedVersion);
       const result = await exportMarkdownToNotion(
         md,
         summary?.title || task?.title || "Untitled Video Note",
@@ -146,7 +151,7 @@ export default function PodcastNotionExport({
     } finally {
       if (attempt === request.current) setNotionExporting(false);
     }
-  }, [notionSelectedId, summary, duration, task, content, selectedVersion]);
+  }, [notionSelectedId, summary, duration, includeQuotes, videoTranscript, task, content, selectedVersion]);
 
   useEffect(() => {
     void openNotionModal();

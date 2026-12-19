@@ -1,3 +1,4 @@
+import ExportTranscriptOption from "../components/ExportTranscriptOption";
 import {contentDate} from '../components/ContentDates'
 import {useReaderReturn} from '../lib/readerReturn'
 import {retryCoverageReview} from '../lib/coverageReview';
@@ -113,6 +114,11 @@ export default function VideoViewer() {
     });
   };
   const [selectedVersion, setSelectedVersion] = useState<string>("");
+  const selectedStyle = selectedVersion ? task?.versions?.find(version=>version.id===selectedVersion)?.style : task?.style;
+  const isOriginal = selectedStyle === 'original' && ['twitter','substack','web'].includes(task?.platform||'');
+  const canIncludeTranscript = !isOriginal && task?.source_metadata?.type !== "article";
+  const [includeTranscript, setIncludeTranscript] = useState(false);
+  const exportTranscript = canIncludeTranscript && includeTranscript;
   useWarmCache<VideoTask>(CacheKeys.VIDEO_NOTE(taskId!), (value) => {
     setTask(value);
     setLoading(false);
@@ -145,6 +151,8 @@ export default function VideoViewer() {
       setTask(cached);
       setSelectedVersion("");
       setVersionContents({});
+      setIncludeTranscript(false);
+      setNotionOpen(false);
       setTranscript(undefined);
       setMapVisited(false);
       setViewMode("markdown");
@@ -218,7 +226,7 @@ export default function VideoViewer() {
     if (
       !taskVerified ||
       !taskId ||
-      viewMode !== "transcript" ||
+      (viewMode !== "transcript" && !exportTranscript) ||
       transcript !== undefined
     )
       return;
@@ -248,6 +256,7 @@ export default function VideoViewer() {
     displayTask?.status,
     taskVerified,
     viewMode,
+    exportTranscript,
     transcript,
     loadAttempt,
   ]);
@@ -283,7 +292,7 @@ export default function VideoViewer() {
   }, [taskId, selectedVersion, versionContents, loadAttempt]);
 
   const handleCopy = async () => {
-    const md = getCurrentContent();
+    const md = content;
     if (!md || copying) return;
     setActionError("");
     setCopying(true);
@@ -316,23 +325,25 @@ export default function VideoViewer() {
   };
 
   const handleDownload = async () => {
-    const md = getCurrentContent();
-    if (!md) return;
+    if (!content || exportPending) return;
     setActionError("");
     try {
-      const {downloadMarkdown} = await import('../lib/markdownDownload');
-      downloadMarkdown(md, task?.title || "notes");
+      const [{ downloadMarkdown }, { videoExportMarkdown }] = await Promise.all([
+        import("../lib/markdownDownload"), import("../lib/transcriptExport"),
+      ]);
+      downloadMarkdown(videoExportMarkdown(content, exportText), task?.title || "notes");
     } catch { setActionError("Could not prepare Markdown download. Please retry."); }
   };
 
   const handleDownloadPdf = async () => {
-    const md = getCurrentContent();
-    if (!md || pdfLoading) return;
+    if (!content || exportPending || pdfLoading) return;
     setActionError("");
     setPdfLoading(true);
     try {
-      const { printVideo } = await import("../lib/videoPrint");
-      await printVideo(md, task?.title || "Notes");
+      const [{ printVideo }, { videoExportMarkdown }] = await Promise.all([
+        import("../lib/videoPrint"), import("../lib/transcriptExport"),
+      ]);
+      await printVideo(videoExportMarkdown(content, exportText), task?.title || "Notes");
     } catch (e) {
       setActionError(
         e instanceof Error
@@ -378,10 +389,13 @@ export default function VideoViewer() {
 
   const sourceAuthor = task?.source_metadata?.author;
   const rawContent = !task ? "" : selectedVersion ? versionContents[selectedVersion] || "" : task.markdown || "";
-  const selectedStyle = selectedVersion ? task?.versions?.find(version=>version.id===selectedVersion)?.style : task?.style;
-  const isOriginal = selectedStyle === 'original' && ['twitter','substack','web'].includes(task?.platform||'');
   const content = useMemo(() => isOriginal?rawContent:normalizeNoteHeadings(rawContent), [rawContent,isOriginal]);
-  const getCurrentContent = () => content;
+  const exportText = useMemo(() => {
+    if (!canIncludeTranscript) return undefined;
+    if (!exportTranscript) return "";
+    return transcript?.text?.trim() || transcript?.segments?.map(segment => segment.text).join("\n").trim() || "";
+  }, [canIncludeTranscript, exportTranscript, transcript]);
+  const exportPending = exportTranscript && !exportText;
 
   const formatDuration = (sec: number) => {
     const m = Math.floor(sec / 60);
@@ -522,7 +536,21 @@ export default function VideoViewer() {
                   )
                 }
               >
-                <button onClick={handleDownload} title="Download .md">
+                {canIncludeTranscript && (
+                  <ExportTranscriptOption checked={includeTranscript} onChange={checked => {
+                    if (checked && transcript === null) setTranscript(undefined);
+                    if (!checked && viewMode !== "transcript") clearReadError("transcript");
+                    setIncludeTranscript(checked);
+                  }} />
+                )}
+                {exportPending && (
+                  <p className="px-3 py-2 font-sans text-sm" role="status">
+                    {transcript === undefined && !readError && ["success", "failed", "cancelled"].includes(uiTask.status)
+                      ? "Loading transcript…"
+                      : "Transcript unavailable. Uncheck to export notes only."}
+                  </p>
+                )}
+                <button onClick={handleDownload} disabled={exportPending} title="Download .md">
                   <Download size={16} />
                   Markdown
                 </button>
@@ -530,7 +558,7 @@ export default function VideoViewer() {
                   <>
                     <button
                       onClick={handleDownloadPdf}
-                      disabled={pdfLoading}
+                      disabled={pdfLoading || exportPending}
                       aria-busy={pdfLoading}
                       title="Download PDF"
                     >
@@ -543,6 +571,7 @@ export default function VideoViewer() {
                     </button>
                     <button
                       onClick={() => setNotionOpen(true)}
+                      disabled={exportPending}
                       title="Send to Notion"
                     >
                       <ExternalLink size={16} />
@@ -799,6 +828,7 @@ export default function VideoViewer() {
           task={task}
           selectedVersion={selectedVersion}
           content={content}
+          videoTranscript={exportText}
           onClose={() => setNotionOpen(false)}
           fallback={
             <p role="status">
