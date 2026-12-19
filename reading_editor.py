@@ -98,7 +98,7 @@ paragraphs absent and state a specific issue in an optional "issues" array.
 
 
 def call_editor(client, model, system, payload, timeout, *, output_tokens=None,
-                response_validator=None, validation_version=None):
+                response_validator=None, validation_version=None, cache_only=False):
     from processing_execution import checkpoint_call
     def complete():
         data = _call_editor(client,model,system,payload,timeout,output_tokens=output_tokens)
@@ -118,7 +118,7 @@ def call_editor(client, model, system, payload, timeout, *, output_tokens=None,
     return checkpoint_call('model.editor', {'model':model, 'endpoint':str(client.base_url),
         'options':getattr(client,'options',{}),'system':system,'payload':payload,
         **({'output_tokens':output_tokens} if output_tokens is not None else {}),
-        **({'validation_version':validation_version} if validation_version else {})}, complete, decode=decode)
+        **({'validation_version':validation_version} if validation_version else {})}, None if cache_only else complete, decode=decode)
 
 
 def _call_editor(client, model, system, payload, timeout, *, output_tokens=None):

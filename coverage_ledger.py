@@ -211,7 +211,7 @@ An incidental item is permitted to be compressed; it is NOT certified as covered
 '''
 
 
-def request(engine, system, payload, validate):
+def request(engine, system, payload, validate, *, cache_only=False):
     from reading_editor import call_editor
     # Copyediting instructions over-constrain semantic matching into literal recall.
     contract = '' if payload.get('phase') in {'match','validate_inventory','verify_repair_delta'} else SOURCE_FIDELITY
@@ -222,7 +222,7 @@ def request(engine, system, payload, validate):
                        # reviews need more headroom than source-local calls.
                        json.dumps(payload, ensure_ascii=False), 240 if payload.get('phase')=='match' else 120,
                        output_tokens=16384, response_validator=validate,
-                       validation_version=VERSION)
+                       validation_version=VERSION, cache_only=cache_only)
 
 
 def boundary_commentary(text):
@@ -482,11 +482,19 @@ def _audit(engine, lines, sections, overview='', progress=None, stage_callback=N
     supplied_inventory = inventory is not None
     inventory = list(inventory) if supplied_inventory else []
     language=source_language_lock(''.join(line.text for line in lines))
-    def call(system,payload,validator):
+    def fetch(system,payload,validator,cache_only):
+        if cache_only:
+            result=request(engine,system+language,payload,validator,cache_only=True)
+            if result is not None:
+                report['requests']+=1
+            return result
+        report['requests']+=1
+        return request(engine,system+language,payload,validator)
+
+    def call(system,payload,validator,*,cache_only=False):
         from summary_errors import SummaryOutputError
         for attempt in range(2):
             if progress:progress()
-            report['requests']+=1
             request_payload=payload if not attempt else {**payload,'validation_feedback':
                 'The previous response failed schema or evidence validation. Return valid JSON, '
                 'include every requested item ID exactly once, acknowledge every proposed '
@@ -494,7 +502,8 @@ def _audit(engine, lines, sections, overview='', progress=None, stage_callback=N
                 'Use only supplied source ranges. '
                 'Do not describe excerpt boundaries as missing source facts.'}
             try:
-                result=request(engine,system+language,request_payload,validator)
+                result=fetch(system,request_payload,validator,cache_only)
+                if cache_only and result is None:continue
                 validator(result)
                 return result
             except (ValueError,SummaryOutputError) as error:
@@ -546,6 +555,60 @@ def _audit(engine, lines, sections, overview='', progress=None, stage_callback=N
                   for i in range(max(0, position - 5), min(len(lines), position + 6))} - owned_indices
         return [lines[i] for i in sorted(nearby)]
 
+    def can_split(error, owned):
+        from summary_errors import SummaryOutputError
+        if len(owned) < 2 or is_cancellation(error) or terminal_provider_failure(error):
+            return False
+        return (isinstance(error, ValueError) or model_context_capacity_failure(error)
+                or (isinstance(error, SummaryOutputError) and error.code in {'invalid','empty','length'}))
+
+    def split_request(subpart, *, narrow=False, cache_only=False):
+        if progress:progress()
+        subpayload={**payload,'primary_source':serialize(subpart),
+            'boundary_context':serialize(neighboring_lines(subpart)),
+            'validation_feedback':'Check every supplied source line; use only its IDs. Return checked_source_ranges and substantive items, not commentary about excerpt boundaries.'}
+        if narrow:
+            # Keep every known meaning, but don't offer evidence IDs from a
+            # different scope. Leave prior request keys intact for resume.
+            allowed={line.id for line in subpart}
+            local=[]
+            other=list(payload.get('other_known_source_statements', []))
+            for item in payload['known_source_obligations']:
+                if all(span['start'] in allowed and span['end'] in allowed for span in item['source_ranges']):
+                    local.append(item)
+                else:
+                    other.append({'id':item['id'],'statement':item['statement']})
+            subpayload.update(known_source_obligations=local,other_known_source_statements=other)
+        def validate(value):
+            return checked_inventory(value,subpart)
+        result=fetch(inventory_system,subpayload,validate,cache_only)
+        if cache_only and result is None:return None
+        return validate(result)
+
+    def split_inventory(part, *, resume=False):
+        middle=len(part)//2
+        recovered=[]
+        for position,subpart in enumerate((part[:middle],part[middle:])):
+            try:
+                # Splits run in order. A saved first half establishes the
+                # previous split without regenerating the failed parent.
+                items=split_request(subpart,cache_only=resume and position==0)
+                if items is None:return None
+                recovered.extend(items)
+            except Exception as split_error:
+                # Refine only the failed half of a recall check, once.
+                if inventory_context is None or not can_split(split_error,subpart):
+                    raise
+                report['inventory_split_retries']+=1
+                report['inventory_capacity_splits']+=int(model_context_capacity_failure(split_error))
+                cut=len(subpart)//2
+                for smaller in (subpart[:cut],subpart[cut:]):
+                    recovered.extend(split_request(smaller,narrow=True))
+        report['inventory_recovered_batches']+=1
+        return {'items':recovered,'checked_source_ranges':[{'start':part[0].id,'end':part[-1].id}]}
+
+    from processing_execution import CURRENT
+    execution=CURRENT.get()
     parts=[] if supplied_inventory or inventory_parts is not None else list(batches(lines,SOURCE_LIMIT))
     offset=0
     work = inventory_parts if inventory_parts is not None else [(number, sum(len(p) for p in parts[:number]), part) for number,part in enumerate(parts)]
@@ -563,41 +626,31 @@ def _audit(engine, lines, sections, overview='', progress=None, stage_callback=N
             payload['source_inventory_completeness_check']=True
         inventory_system=INVENTORY_COMPLETENESS if inventory_context is not None else INVENTORY
         try:
+            def validate_part(value):
+                return checked_inventory(value,part)
+            data=None
+            if execution and execution.resuming:
+                # Reuse exact validated responses, including feedback and
+                # split variants. Changed primary claims invalidate recall.
+                data=call(inventory_system,payload,validate_part,cache_only=True)
+                if data is None and len(part)>1:
+                    data=split_inventory(part,resume=True)
             try:
-                data=call(inventory_system,payload,lambda value:checked_inventory(value,part))
+                if data is None:
+                    data=call(inventory_system,payload,validate_part)
             except Exception as error:
-                # A failed inventory has no item IDs, so the later pending-item
-                # recovery cannot see it. Retry this source batch once after a
-                # transient transport failure; never repeat successful batches
-                # or cascade another pair of schema-validation attempts.
                 from summary_errors import SummaryOutputError
-                schema_failure = isinstance(error, ValueError) or (isinstance(error, SummaryOutputError) and error.code in {'invalid','empty'})
-                capacity_failure = model_context_capacity_failure(error)
-                if (schema_failure or capacity_failure) and len(part) > 1:
-                    # Missing inventories have no item IDs to recover later.
-                    # Bound recovery to two smaller requests, without repeating
-                    # successful source batches or weakening source validation.
+                if can_split(error,part):
                     report['inventory_split_retries']+=1
-                    report['inventory_capacity_splits']+=int(capacity_failure)
-                    middle=len(part)//2
-                    recovered=[]
-                    for subpart in (part[:middle],part[middle:]):
-                        if progress:progress()
-                        report['requests']+=1
-                        subpayload={**payload,'primary_source':serialize(subpart),
-                            'boundary_context':serialize(neighboring_lines(subpart)),
-                            'validation_feedback':'Check every supplied source line; use only its IDs. Return checked_source_ranges and substantive items, not commentary about excerpt boundaries.'}
-                        result=request(engine,inventory_system+language,subpayload,lambda value:checked_inventory(value,subpart))
-                        recovered.extend(checked_inventory(result,subpart))
-                    data={'items':recovered,'checked_source_ranges':[{'start':part[0].id,'end':part[-1].id}]}
-                    report['inventory_recovered_batches']+=1
+                    report['inventory_capacity_splits']+=int(model_context_capacity_failure(error))
+                    data=split_inventory(part)
                 elif isinstance(error, (ValueError, SummaryOutputError)) or not retryable_model_failure(error):
                     raise
                 else:
                     report['inventory_transport_retries']+=1
                     if progress:progress()
                     report['requests']+=1
-                    data=request(engine,inventory_system+language,payload,lambda value:checked_inventory(value,part))
+                    data=request(engine,inventory_system+language,payload,validate_part)
                     checked_inventory(data,part)
                     report['inventory_recovered_batches']+=1
             accepted=checked_inventory(data,part)
@@ -1134,6 +1187,10 @@ def build_inventory(engine, lines, progress=None, stage_callback=None):
                 report[key] += value
             elif isinstance(value, list):
                 report[key].extend(value)
+            elif key in ('check_failure_counts','check_failure_types'):
+                counts=report.setdefault(key,{})
+                for label,count in value.items():
+                    counts[label]=counts.get(label,0)+count
         for item in items:
             identity=json.dumps({key:item[key] for key in ('statement','source_ranges')},sort_keys=True,ensure_ascii=False)
             if supplement and identity in existing:

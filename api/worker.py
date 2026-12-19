@@ -192,6 +192,7 @@ class Worker:
                         if not saved: state='cancelled';return
                         processing.jobs[task]=ProcessingStatus(**saved)
                     payload={key:value for key,value in row['payload'].items() if key!='deleted'}
+                    execution.resuming = row['attempts']>1 or bool(processing.jobs[task].checkpoint_root)
                     if row['attempts']>1: payload['force']=False
                     processing.process_episode_sync(task,**payload)
                     state=processing.jobs[task].status

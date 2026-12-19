@@ -26,7 +26,7 @@ class Execution:
     def __init__(self,owner,source,store,*,queue_id=None,lease_owner=None):
         self.owner=owner;self.source=source;self.store=store
         self.queue_id=queue_id;self.lease_owner=lease_owner
-        self.attempt=None
+        self.attempt=None;self.resuming=False
         self.lock=threading.RLock();self.metrics={};self.hits=0
         self.started=time.monotonic();self.previous_wall=0
         self.cancelled=False;self.pause_requested=False;self.lease_lost=False;self.deleted=False
@@ -48,6 +48,8 @@ class Execution:
                 with self.lock: self.hits+=1
                 self.check(boundary=True)
                 return value
+        if call is None:
+            return None
         failed = False
         try:
             value=call()
@@ -81,8 +83,9 @@ def bind(execution):
 
 
 def checkpoint_call(stage,identity,call,encode=lambda value:value,decode=lambda value:value):
+    """Pass call=None to probe a validated checkpoint without provider work."""
     execution=CURRENT.get()
-    if execution is None: return call()
+    if execution is None: return None if call is None else call()
     return execution.cached(stage,fingerprint(identity),call,encode,decode)
 
 

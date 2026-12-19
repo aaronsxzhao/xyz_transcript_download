@@ -877,3 +877,109 @@ def test_provider_524_receipt_keeps_status_without_raw_provider_response():
     assert result['inventory_failures'][0]['error_type'] == 'InternalServerError'
     assert result['status'] == 'unverified'
     assert 'private provider detail' not in str(result) and 'secret' not in str(result)
+
+
+@pytest.mark.parametrize('failure', ['invalid', 'empty', 'length', 'persistent', 'content_filter'])
+def test_recall_recovers_only_the_failed_half_and_requires_every_receipt(failure):
+    from coverage_ledger import build_inventory
+    from summary_errors import SummaryOutputError
+
+    # Long interview: 42 extraction batches, then 42 independent recall checks.
+    _, lines = source_lines(''.join(f'Interview statement {i}.\n' for i in range(952)))
+    starts = [i*140//6 for i in range(6)] + [140] + [161+i*791//35 for i in range(36)]
+    parts = [lines[a:b] for a,b in zip(starts,starts[1:])]
+    positions = {line.id:i for i,line in enumerate(lines)}
+    seen = []
+
+    def respond(engine, system, payload, validate):
+        ids = [row['id'] for row in payload['primary_source']]
+        scope = (positions[ids[0]], positions[ids[-1]])
+        recall = payload.get('source_inventory_completeness_check', False)
+        seen.append((recall, scope))
+        span = {'start':ids[0], 'end':ids[-1]}
+        data = {'checked_source_ranges':[span], 'items':[]}
+        if not recall or 140 <= scope[0] <= 160:
+            data['items'].append({'kind':'condition', 'statement':f'Condition for {scope}.',
+                                  'source_ranges':[span.copy()]})
+        if recall and scope == (140,160):
+            data['checked_source_ranges'][0]['end'] = ids[-2]
+        if recall and scope == (150,160):
+            if failure in ('empty', 'length', 'content_filter'):
+                raise SummaryOutputError(failure)
+            data['items'][0]['source_ranges'][0]['start'] = lines[140].id
+        if recall and 150 <= scope[0] <= 160 and len(ids) < 11:
+            assert not payload['known_source_obligations']
+            assert len(payload['other_known_source_statements']) == 42
+            if failure == 'persistent':
+                data['checked_source_ranges'][0]['end'] = ids[-2]
+        validate(data)
+        return data
+
+    with patch('transcript_reading.source_work_batches',return_value=parts), \
+            patch('coverage_ledger.request',side_effect=respond):
+        report, items = build_inventory(SimpleNamespace(quality_coverage_threshold=.9),lines)
+    assert report['inventory_batches'] == 84
+    affected = [scope for recall,scope in seen if recall and 140 <= scope[0] <= 160]
+    assert len(seen) - len(affected) == 83
+    assert affected[:4] == [(140,160), (140,160), (140,149), (150,160)]
+    if failure in ('persistent','content_filter'):
+        assert affected[4:] == ([(150,154)] if failure == 'persistent' else [])
+        assert report['inventory_failed_batches'] == 1
+        assert report['inventory_completeness_units_reviewed'] == 0
+        assert report['inventory_failures'][0]['batch'] == 49
+        assert report['check_failure_counts'] == ({'schema_or_provider_failure':1}
+            if failure == 'persistent' else {'output_content_filter':1})
+        assert len(items) == 42
+    else:
+        assert affected[4:] == [(150,154), (155,160)]
+        assert report['inventory_failed_batches'] == 0
+        assert report['inventory_completeness_units_reviewed'] == 952
+        assert report['inventory_recovered_batches'] == 1
+        assert report['inventory_supplement_added_items'] == 3
+        assert [item['source_ranges'][0]['start'] for item in items[42:]] == [
+            lines[i].id for i in (140,150,155)]
+
+
+def test_resume_recovers_feedback_and_split_checkpoints_before_regenerating_inventory():
+    from coverage_ledger import build_inventory
+    from processing_execution import Execution, bind
+
+    _, lines = source_lines(''.join(f'Interview statement {i}.\n' for i in range(16)))
+    engine = SimpleNamespace(model='synthetic', client=SimpleNamespace(base_url='https://example.test'),
+                             quality_coverage_threshold=.9)
+    values = {}
+    store = SimpleNamespace(get_checkpoint=lambda *args:values.get(args),
+                            put_checkpoint=lambda *args:values.update({args[:-1]:args[-1]}))
+    calls = []
+    def provider(client, model, system, body, timeout, **kwargs):
+        payload = json.loads(body)
+        ids = [row['id'] for row in payload['primary_source']]
+        recall = bool(payload.get('source_inventory_completeness_check'))
+        calls.append((recall, ids))
+        if not recall and len(ids)==8 and (ids[0]==lines[0].id or not payload.get('validation_feedback')):
+            return {}  # First batch needs both halves. Second needs feedback.
+        if recall and ids[0]==lines[8].id and len(ids)==8:
+            return {}
+        if recall and ids[0]==lines[12].id and not resumed:
+            return {}  # Only this half is missing on retry.
+        return {'checked_source_ids':ids,'items':[] if recall else [{
+            'kind':'claim','statement':'A complete statement.',
+            'source_ranges':[{'start':ids[0],'end':ids[-1]}]}]}
+
+    with patch('transcript_reading.source_work_batches',return_value=[lines[:8],lines[8:]]), \
+            patch('reading_editor._call_editor',side_effect=provider):
+        resumed = False
+        with bind(Execution('owner','source',store)):
+            prior, items = build_inventory(engine,lines)
+        assert prior['inventory_failed_batches']==1 and len(values)==5
+        calls.clear()
+        resumed = True
+        execution = Execution('owner','source',store)
+        execution.resuming = True
+        with bind(execution):
+            report, restored = build_inventory(engine,lines)
+        assert calls == [(True,[line.id for line in lines[12:]])]
+        assert execution.hits==5 and restored==items
+        assert report['inventory_completeness_units_reviewed']==len(lines)
+        assert not report['inventory_failed_batches']
+        assert execution.metrics['model.editor']['calls']==1
