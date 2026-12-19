@@ -13,6 +13,11 @@ from config import USE_SUPABASE
 from api.supabase_client import get_supabase_admin_client
 
 
+# REAL rendered as JSON can round across a second boundary. Widen before
+# serialization so reloading a transcript preserves its timed source IDs.
+_SEGMENT_FIELDS = "start_time::float8,end_time::float8,text"
+
+
 @dataclass
 class PodcastRecord:
     id: int
@@ -382,7 +387,7 @@ class SupabaseDatabase:
         
         while True:
             segments_result = self.client.table("transcript_segments").select(
-                "start_time, end_time, text"
+                _SEGMENT_FIELDS
             ).eq(
                 "transcript_id", transcript["id"]
             ).order("start_time").range(offset, offset + page_size - 1).execute()
@@ -500,7 +505,7 @@ class SupabaseDatabase:
         page_size = 1000
         while True:
             segments_result = self.client.table("transcript_segments").select(
-                "start_time, end_time, text"
+                _SEGMENT_FIELDS
             ).eq("transcript_id", transcript["id"]).order("start_time").range(
                 offset, offset + page_size - 1
             ).execute()
