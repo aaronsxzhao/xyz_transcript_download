@@ -205,3 +205,22 @@ it.each(["podcast", "video"])(
     expect(node.textContent).toContain('Exported "Exported note"');
   },
 );
+
+it.each([false,true])('respects the transcript setting in both Notion payloads (include=%s)', async include => {
+  vi.mocked(fetchNotionPages).mockResolvedValue({pages:[{id:'target',title:'Notebook'}]} as any)
+  vi.mocked(exportMarkdownToNotion).mockResolvedValue({title:'Saved',url:'https://notion.so/saved'})
+  const podcast = {...summary, key_points:[{topic:'Chapter', summary:'Generated paragraph', original_quote:'Spoken words',timestamp:'04:05'}]}
+  const task = {id:'video',title:'Recording',platform:'youtube',duration:30} as VideoTask
+  for (const [index,props] of [
+    {summary:podcast,includeQuotes:include},
+    {task,content:'Generated paragraph',videoTranscript:include ? 'Spoken words' : ''},
+  ].entries()) {
+    await act(async()=>root.render(<MemoryRouter><NotionExport key={index} {...props} onClose={()=>{}}/></MemoryRouter>))
+    await act(async()=>button('📄Notebook').click())
+    await act(async()=>button('Export').click())
+    const markdown=vi.mocked(exportMarkdownToNotion).mock.calls[index][0]
+    expect(markdown).toContain('Generated paragraph')
+    expect(markdown.includes('Spoken words')).toBe(include)
+    expect(markdown.includes('04:05')).toBe(include && index===0)
+  }
+})

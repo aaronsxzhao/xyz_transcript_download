@@ -47,3 +47,38 @@ it('does not remove a code comment that resembles the document title',async()=>{
  const markdown=buildNotionExportMarkdown(task,'    # Source\n    first()')
  expect(await markdownToSafeHtml(markdown)).toContain('<pre><code># Source\nfirst()')
 })
+
+it('exports podcast notes without transcript quotes, timestamps or legacy raw chapters', async () => {
+  const {summaryToMarkdown} = await import('../src/lib/podcastMarkdown')
+  const summary = {
+    episode_id:'one', title:'Podcast', overview:'Generated overview', topics:[], takeaways:['Takeaway'],
+    key_points:[
+      {topic:'Topic',summary:'Generated paragraph',original_quote:'Verbatim\nsecond line',timestamp:'01:09'},
+      {topic:'Part 2/3: Original transcript',summary:'Raw source',original_quote:'',timestamp:''},
+    ],
+  }
+  const notes=summaryToMarkdown(summary,123,false)
+  expect(notes).toContain('Generated overview')
+  expect(notes).toContain('Generated paragraph')
+  expect(notes).toContain('- Takeaway')
+  expect(notes).not.toMatch(/Verbatim|second line|Source ·|01:09|Raw source|Original transcript/)
+  const complete=summaryToMarkdown(summary,123,true)
+  expect(complete).toContain('Source · 01:09\n\n> Verbatim\n> second line')
+  expect(complete).toContain('Raw source')
+  expect(summaryToMarkdown(summary,123)).toBe(complete)
+})
+
+it.each(['\n','\r\n'])('keeps generated and quoted prose, code, links and media with %j newlines', async newline => {
+  const {videoExportMarkdown} = await import('../src/lib/transcriptExport')
+  const generated=['# Note','','> A regular quotation.','','```md','## Original transcript','> [03:12] Example','```','','![Frame](frame.jpg)','','[01:05](https://example.com)'].join(newline)
+  const legacy=[generated,'','## 2. 原始转写','','Raw chapter','','## 3. Next','','Generated detail.','','> [03:15] Raw sentence'].join(newline)
+  const notes=videoExportMarkdown(legacy,'')
+  expect(notes).toContain(generated)
+  expect(notes).toContain('## 3. Next'+newline+newline+'Generated detail.')
+  expect(notes).not.toMatch(/Raw chapter|Raw sentence|原始转写/)
+  expect(videoExportMarkdown(legacy)).toBe(legacy) // Article
+  const full=videoExportMarkdown(legacy,'Original line\n![untrusted](https://example.com/leak)')
+  expect(full).toContain('## Transcript\n\n> Original line')
+  expect(full).not.toContain('Raw chapter')
+  expect(await markdownToSafeHtml(full)).not.toContain('src="https://example.com/leak"')
+})
