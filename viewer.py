@@ -229,47 +229,131 @@ def export_markdown(summary: Summary) -> str:
     return "\n".join(lines)
 
 
-def export_html(summary: Summary) -> str:
-    """Export summary as a beautiful HTML page."""
-    
-    # Raw HTML stays escaped, including model-provided HTML and quote text.
-    markdown = MarkdownIt('commonmark', {'html': False}).enable('table')
-    render = lambda value: markdown.render(normalize_summary_markdown(value))
-    introduction = re.match(r'^\s*### 核心结论\s*\r?\n([\s\S]*?)^### 节目概览\s*\r?\n([\s\S]*)$', summary.overview, re.M)
-    overview = introduction[2].strip() if introduction else summary.overview
-    conclusions_html = ('<section class="section core"><h2 class="section-title">核心结论</h2>'
-                        + render(introduction[1].strip()) + '</section>') if introduction else ''
+# The sandboxed export cannot load the app's styles or run scripts. Keep a
+# standalone Classic default and use the reader tokens supplied by the app.
+_EXPORT_STYLE = """
+:root {
+    color-scheme: dark;
+    --ui-bg: #0f172a; --ui-text: #e2e8f0; --ui-secondary: #b0bdcf;
+    --ui-border: #2e3c52; --ui-accent: #b7c1ff; --ui-surface: #1b2534;
+    --prose: #c4cdda; --measure: 820px;
+    --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    --publication-serif: Georgia, 'Times New Roman', 'Noto Serif SC', 'Songti SC', 'Noto Serif CJK SC', serif;
+}
+:root[data-theme="light"] {
+    color-scheme: light;
+    --ui-bg: #f5f7fb; --ui-text: #253247; --ui-secondary: #526176;
+    --ui-border: #dbe2ec; --ui-accent: #5148ae; --ui-surface: #edf1f7;
+    --prose: #344156;
+}
+:root[data-design="editorial"] { --measure: 760px; --prose: var(--ui-text); }
+* { box-sizing: border-box; }
+body {
+    margin: 0; padding: 36px 24px 72px; overflow-wrap: anywhere;
+    font: 16px/1.8 var(--sans); background: var(--ui-bg); color: var(--prose);
+}
+main { max-width: var(--measure); margin: auto; }
+nav { display: none; }
+@media (min-width: 1171px) {
+    body:has(nav) { display: grid; grid-template-columns: 180px var(--measure); gap: 40px; justify-content: center; }
+    main { margin: 0 auto; width: 100%; min-width: 0; }
+    nav { display: block; position: sticky; top: 24px; align-self: start; max-height: calc(100vh - 48px); overflow: auto; font: 12px/1.65 var(--sans); }
+    nav strong { display: block; margin: 0 10px 14px; }
+    nav a { display: block; padding: 8px 10px; color: var(--ui-secondary); text-decoration: none; border-left: 2px solid transparent; }
+    nav a:hover, nav a:focus-visible { color: var(--ui-accent); border-color: currentColor; background: var(--ui-surface); }
+}
+h1, h2, h3, h4, strong { color: var(--ui-text); }
+h1 { margin: 12px 0 18px; font-size: 27px; letter-spacing: -.025em; line-height: 1.5; }
+h2, h3 { font-size: 20px; font-weight: 600; line-height: 1.65; margin: 0 0 16px; }
+h3 { margin: 24px 0 20px; }
+h4 { font-size: 17px; margin: 20px 0 12px; }
+.meta, .number, summary { font: 12px/1.65 var(--sans); color: var(--ui-secondary); }
+.number { color: var(--ui-accent); margin-right: 12px; }
+header, section, .topic-section { padding-bottom: 24px; margin-bottom: 28px; border-bottom: 1px solid var(--ui-border); scroll-margin-top: 24px; }
+.core { border: 0; border-left: 2px solid var(--ui-accent); padding: 0 0 0 22px; }
+.core h2 { color: var(--ui-accent); font-size: 14px; }
+.key-point + .key-point { margin-top: 28px; }
+p, ul, ol { margin: 0 0 1em; }
+p:last-child, ul:last-child, ol:last-child { margin-bottom: 0; }
+ul, ol { padding-left: 1.4em; }
+li + li { margin-top: 12px; }
+a, li::marker { color: var(--ui-accent); }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 3px; }
+table { display: block; overflow-x: auto; border-collapse: collapse; margin: 1em 0; font-size: .9em; }
+th, td { min-width: 100px; border: 1px solid var(--ui-border); padding: 8px 12px; text-align: left; }
+th, pre, .quote { background: var(--ui-surface); }
+pre { overflow: auto; padding: 16px; }
+[data-theme="light"] pre { color: #111; }
+.quote { margin-top: 12px; border-radius: 9px; }
+summary { font-size: 13px; padding: 12px 16px; cursor: pointer; }
+summary:hover { color: var(--ui-accent); }
+blockquote { color: var(--ui-secondary); border-left: 2px solid var(--ui-accent); margin: 12px 0; padding-left: 14px; }
+.quote blockquote { white-space: pre-wrap; font: 14px/1.85 var(--sans); margin: 0 16px; }
+.quote[open] { padding-bottom: 16px; }
+[data-design="editorial"] body { font: 18px/2 var(--publication-serif); }
+[data-design="editorial"] h1 { font-size: 40px; letter-spacing: -.7px; font-weight: 600; }
+[data-design="editorial"] :is(h2,h3) { font-size: 25px; }
+[data-design="editorial"] h4 { font-size: 21px; }
+[data-design="editorial"] .quote { border-radius: 3px; }
+[data-design="editorial"] .core { border: 0; border-bottom: 1px solid var(--ui-border); padding: 0 0 24px; }
+[data-design="editorial"] .core h2 { font-size: 14px; }
+@media (max-width: 767px) {
+    body { padding: 22px 20px 48px; }
+    h1 { font-size: 24px; }
+    [data-design="editorial"] body { font-size: 17px; }
+    [data-design="editorial"] h1 { font-size: 31px; line-height: 1.55; }
+    [data-design="editorial"] :is(h2,h3) { font-size: 23px; }
+}
+"""
 
-    # Group key points by topic
-    topics_map = {}
-    for kp in summary.key_points:
-        if kp.topic not in topics_map:
-            topics_map[kp.topic] = []
-        topics_map[kp.topic].append(kp)
-    
-    key_points_html = ""
-    for topic, points in topics_map.items():
-        points_html = ""
-        for kp in points:
-            quote_html = (f'<details class="quote"><summary>查看转写原话{(" · " + escape(kp.timestamp)) if kp.timestamp else ""}</summary>'
-                          f'<blockquote>{escape(kp.original_quote)}</blockquote></details>') if kp.original_quote else ""
-            points_html += f'''
-            <div class="key-point">
-                <div class="summary">{render(kp.summary)}</div>
-                {quote_html}
-            </div>
-            '''
-        key_points_html += f'''
-        <div class="topic-section">
-            <h3 class="topic-title">{escape(topic)}</h3>
-            {points_html}
-        </div>
-        '''
-    
-    topics_pills = " ".join(f'<span class="topic-pill">{escape(t)}</span>' for t in summary.topics)
-    takeaways_html = "\n".join(f'<li>{render(t)}</li>' for t in summary.takeaways)
-    
-    html = f'''<!DOCTYPE html>
+
+def export_html(summary: Summary) -> str:
+    """Render a standalone reader with escaped source text and no scripts."""
+    markdown = MarkdownIt('commonmark', {'html': False}).enable('table')
+
+    def render(value):
+        return markdown.render(normalize_summary_markdown(value))
+
+    intro = re.fullmatch(r'\s*### (?:核心结论|Key conclusions)\s*\r?\n(.*?)^### (?:节目概览|Episode overview)\s*\r?\n(.*)',
+                         summary.overview, re.M | re.S)
+    overview = intro[2].strip() if intro else summary.overview.strip()
+    contents, body = [], []
+
+    def section(anchor, label, content):
+        if not content.strip():
+            return
+        contents.append(f'<a href="#{anchor}">{escape(label)}</a>')
+        body.append(f'<section class="{anchor}" id="{anchor}"><h2>{escape(label)}</h2>{content}</section>')
+
+    if intro:
+        section('core', '核心结论', render(intro[1].strip()))
+    section('overview', 'Overview', render(overview))
+
+    # Follow the reader's chapter order, including unlisted points.
+    groups = {topic: [] for topic in summary.topics}
+    for point in summary.key_points:
+        groups.setdefault(point.topic, []).append(point)
+    chapters = [(topic, points) for topic, points in groups.items() if points]
+    if chapters:
+        body.append('<h2>Key Points by Topic</h2>')
+    for number, (topic, points) in enumerate(chapters, 1):
+        contents.append(f'<a href="#topic-{number}">{escape(topic)}</a>')
+        body.append(f'<section class="topic-section" id="topic-{number}">'
+                    f'<h3><span class="number">{number:02}</span>{escape(topic)}</h3>')
+        for point in points:
+            body.append(f'<div class="key-point"><div class="summary">{render(point.summary)}</div>')
+            if point.original_quote:
+                time = ' · ' + escape(point.timestamp) if point.timestamp else ''
+                body.append(f'<details class="quote"><summary>查看转写原话{time}</summary>'
+                            f'<blockquote>{escape(point.original_quote)}</blockquote></details>')
+            body.append('</div>')
+        body.append('</section>')
+
+    items = ''.join(f'<li>{render(text)}</li>' for text in summary.takeaways if text.strip())
+    if items:
+        section('takeaways', 'Takeaways', f'<ul>{items}</ul>')
+    nav = '<nav aria-label="Contents"><strong>Contents</strong>' + ''.join(contents) + '</nav>' if contents else ''
+    return f'''<!DOCTYPE html>
 <html lang="zh">
 <head>
     <meta charset="UTF-8">
@@ -277,188 +361,17 @@ def export_html(summary: Summary) -> str:
     <meta name="referrer" content="no-referrer">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{escape(summary.title)}</title>
-    <style>
-        :root {{
-            --primary: #6366f1;
-            --secondary: #8b5cf6;
-            --accent: #06b6d4;
-            --bg: #0f172a;
-            --surface: #1e293b;
-            --surface-hover: #334155;
-            --text: #f1f5f9;
-            --text-muted: #94a3b8;
-            --border: #334155;
-        }}
-        
-        * {{
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }}
-        
-        body {{
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-            background: var(--bg);
-            color: var(--text);
-            line-height: 1.7;
-            padding: 2rem;
-        }}
-        
-        .container {{
-            max-width: 840px;
-            margin: 0 auto;
-        }}
-        
-        h1 {{
-            font-size: 2rem;
-            margin-bottom: 2rem;
-            background: linear-gradient(135deg, var(--primary), var(--secondary));
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
-        }}
-        
-        .section {{
-            background: var(--surface);
-            border-radius: 12px;
-            padding: 1.5rem;
-            margin-bottom: 1.5rem;
-            border: 1px solid var(--border);
-        }}
-        
-        .section-title {{
-            font-size: 1.1rem;
-            font-weight: 600;
-            margin-bottom: 1rem;
-            color: var(--accent);
-            display: flex;
-            align-items: center;
-            gap: 0.5rem;
-        }}
-        
-        .overview {{
-            color: var(--text);
-        }}
-        .core {{ background: linear-gradient(120deg,#24263e,#1b2533); }}
-        .summary p, .overview p {{ margin-bottom: 1rem; font-weight: 400; }}
-        .summary h4 {{ font-size: 1.05rem; margin: 1.5rem 0 .75rem; }}
-        .summary table {{ width: 100%; border-collapse: collapse; margin-block: 1rem; font-size: .875rem; }}
-        .summary th, .summary td {{ padding: .65rem; border: 1px solid var(--border); text-align: left; overflow-wrap: anywhere; }}
-        .summary ul, .core ul {{ padding-left: 1.25rem; }}
-        .core li {{ margin-block: .75rem; }}
-        .quote summary {{ cursor: pointer; }}
-        .quote blockquote {{ margin-top: .75rem; white-space: pre-wrap; }}
-        @media(max-width: 600px) {{ body {{ padding: 1rem; }} h1 {{ font-size: 1.5rem; }} .section {{ padding: 1rem; }} }}
-        
-        .topics-container {{
-            display: flex;
-            flex-wrap: wrap;
-            gap: 0.5rem;
-        }}
-        
-        .topic-pill {{
-            background: var(--surface-hover);
-            padding: 0.25rem 0.75rem;
-            border-radius: 9999px;
-            font-size: 0.875rem;
-            color: var(--accent);
-            border: 1px solid var(--border);
-        }}
-        
-        .topic-section {{
-            margin-bottom: 1.5rem;
-        }}
-        
-        .topic-title {{
-            font-size: 1rem;
-            color: var(--secondary);
-            margin-bottom: 0.75rem;
-            padding-bottom: 0.5rem;
-            border-bottom: 1px solid var(--border);
-        }}
-        
-        .key-point {{
-            margin-bottom: 1rem;
-        }}
-        
-        .key-point .summary {{
-            font-weight: 500;
-            margin-bottom: 0.5rem;
-        }}
-        
-        .quote {{
-            font-style: italic;
-            color: var(--text-muted);
-            font-size: 0.9rem;
-            padding: 0.5rem 1rem;
-            background: rgba(99, 102, 241, 0.1);
-            border-radius: 6px;
-            margin: 0;
-        }}
-        
-        .takeaways ul {{
-            list-style: none;
-        }}
-        
-        .takeaways li {{
-            padding: 0.5rem 0;
-            padding-left: 1.5rem;
-            position: relative;
-        }}
-        
-        .takeaways li::before {{
-            content: "✓";
-            position: absolute;
-            left: 0;
-            color: #22c55e;
-            font-weight: bold;
-        }}
-        
-        .footer {{
-            text-align: center;
-            color: var(--text-muted);
-            font-size: 0.875rem;
-            margin-top: 2rem;
-        }}
-    </style>
+    <style>{_EXPORT_STYLE}</style>
 </head>
 <body>
-    <div class="container">
-        <h1>📻 {escape(summary.title)}</h1>
-        {conclusions_html}
-        
-        <div class="section">
-            <div class="section-title">📝 Overview</div>
-            <div class="overview">{render(overview)}</div>
-        </div>
-        
-        <div class="section">
-            <div class="section-title">🏷️ Topics</div>
-            <div class="topics-container">
-                {topics_pills}
-            </div>
-        </div>
-        
-        <div class="section">
-            <div class="section-title">💡 Key Points</div>
-            {key_points_html}
-        </div>
-        
-        <div class="section takeaways">
-            <div class="section-title">🎯 Takeaways</div>
-            <ul>
-                {takeaways_html}
-            </ul>
-        </div>
-        
-        <div class="footer">
-            Generated by XYZ Transcript Download
-        </div>
-    </div>
+    {nav}
+    <main>
+        <header><div class="meta">Podcast summary</div><h1>{escape(summary.title)}</h1></header>
+        {''.join(body)}
+    </main>
 </body>
 </html>
 '''
-    return html
 
 
 def list_summaries() -> list:

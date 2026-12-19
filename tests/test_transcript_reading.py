@@ -170,6 +170,48 @@ def test_public_engines_use_linked_pipeline_without_second_editorial_rewrite(vid
     edit.assert_not_called()
 
 
+@pytest.mark.parametrize('mode',['single','segmented'])
+def test_podcast_takeaways_are_reviewed_once_with_the_whole_episode(mode):
+    from summarizer import Summarizer
+    from transcriber import Transcript, TranscriptSegment
+    owner = Summarizer(api_key='synthetic', generation_mode=mode)
+    calls, openings = [], []
+    def call(engine, system, payload, timeout):
+        result = provider(calls)(engine, system, payload, timeout)
+        request = calls[-1]
+        if 'global_overview' in request:
+            assert request['global_overview'] == 'A conditional answer.\n\n- Wait for confirmation.'
+        elif request.get('overview') or 'global_draft' in request:
+            assert '"takeaways"' in system
+            openings.append(request)
+            result['takeaways'] = ['Wait for confirmation.', 'Wait for confirmation.', None,
+                                   'A conditional answer.', '<script>bad()</script>']
+        else:
+            assert '"takeaways"' not in system
+        return result
+    text = 'Wait for confirmation.'
+    with patch('transcript_quality.validate_transcript'), patch('transcript_reading.call_json',side_effect=call):
+        result = owner.summarize(Transcript('ep','en',60,text,[TranscriptSegment(1,4,text)]))
+    assert len(openings) == 1 and any('global_overview' in c for c in calls)
+    assert result.overview == 'A conditional answer.'
+    assert result.takeaways == [text]
+
+
+def test_optional_opening_and_non_podcast_takeaways():
+    from transcript_reading import _opening
+    data = {'takeaways': ['Keep the condition.']}
+    assert _opening(data, True) == ('\n\n- Keep the condition.', data['takeaways'])
+    assert _opening(data, False) == ('', [])
+
+
+def test_rejected_overview_cannot_restore_unverified_takeaways():
+    from summarizer import Summarizer
+    from transcriber import Transcript
+    edition = dict(overview='', takeaways=['Rejected claim.'], lines=[], sections=[], notices=[])
+    with patch('transcript_quality.validate_transcript'), patch('transcript_reading.generate',return_value=edition):
+        assert Summarizer(api_key='synthetic').summarize(Transcript('ep','en',60,'Source.',[])).takeaways == []
+
+
 def test_preference_defaults_to_single_and_accepts_only_explicit_modes():
     from api.model_settings import prepared_settings
     from api.custom_models import ModelConfigurationError
