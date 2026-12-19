@@ -280,9 +280,10 @@ li + li { margin-top: 12px; }
 a, li::marker { color: var(--ui-accent); }
 a:focus-visible, summary:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 3px; }
 table { display: block; overflow-x: auto; border-collapse: collapse; margin: 1em 0; font-size: .9em; }
-th, td { border: 1px solid var(--ui-border); padding: 8px 12px; text-align: left; }
+th, td { min-width: 100px; border: 1px solid var(--ui-border); padding: 8px 12px; text-align: left; }
 th, pre, .quote { background: var(--ui-surface); }
 pre { overflow: auto; padding: 16px; }
+[data-theme="light"] pre { color: #111; }
 .quote { margin-top: 12px; border-radius: 9px; }
 summary { font-size: 13px; padding: 12px 16px; cursor: pointer; }
 summary:hover { color: var(--ui-accent); }

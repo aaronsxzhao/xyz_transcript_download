@@ -22,6 +22,7 @@ def main():
     args = parser.parse_args(); args.output.mkdir(parents=True, exist_ok=True)
     _, summary = fixtures()
     summary['overview'] += '\n\n| Signal | Action |\n|---|---|\n| Test | Review |\n'
+    summary['key_points'].append(dict(topic='Measured topic', summary='```\nx = 1\n```', original_quote='', timestamp=''))
     summary['key_points'][0]['original_quote'] = 'Synthetic original quote.'
     html = export_html(Summary(**{**summary, 'key_points': [KeyPoint(**v) for v in summary['key_points']]}))
     markdown = '# Synthetic episode\n\n## Measured topic\n\nBenchmark key point\n\n> Synthetic original quote.\n\n| Signal | Action |\n|---|---|\n| Test | Review |\n'
@@ -72,6 +73,8 @@ def main():
         exported.get_by_role('button',name='Switch to light mode').click()
         editorial = frame.locator('html[data-design="editorial"][data-theme="light"] body')
         expect(editorial).to_have_css('background-color','rgb(252, 251, 248)')
+        expect(frame.locator('pre code')).to_have_css('color','rgb(17, 17, 17)')
+        assert frame.locator('td').first.evaluate('e=>e.offsetWidth>=100')
         frame.locator('details summary').click(); expect(frame.locator('blockquote')).to_be_visible()
         exported.reload(); expect(frame.get_by_text('Benchmark key point', exact=True)).to_be_visible()
         expect(editorial).to_have_css('background-color','rgb(252, 251, 248)')
