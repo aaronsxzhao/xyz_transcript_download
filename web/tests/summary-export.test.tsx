@@ -31,6 +31,35 @@ it('loads using a header and renders script-disabled HTML without a token URL',a
   expect(frame.getAttribute('sandbox')).toBe('')
   expect(frame.getAttribute('srcdoc')).toContain('<h1>Export</h1>')
 })
+it('applies saved reader colors and switches the sandbox theme without refetching',async()=>{
+  const html='<!DOCTYPE html>\n<html lang="zh"><body><a href="#takeaways">Takeaways</a></body></html>'
+  const fetch=vi.fn().mockResolvedValue(new Response(html,{headers:{'Content-Type':'text/html'}}))
+  vi.stubGlobal('fetch',fetch)
+  const doc=document.documentElement
+  doc.dataset.design='editorial'
+  doc.dataset.theme='light'
+  doc.style.setProperty('--ui-bg','#fcfbf8')
+  doc.style.setProperty('--ui-text','url(unsafe)')
+  try {
+    await mount()
+    const frame=node.querySelector('iframe')!
+    expect(frame.srcdoc).toContain('data-design="editorial" data-theme="light"')
+    expect(frame.srcdoc).toContain('--ui-bg:#fcfbf8')
+    expect(frame.srcdoc).not.toContain('unsafe')
+    expect(frame.srcdoc).toContain('href="about:srcdoc#takeaways"')
+    doc.dataset.theme='dark'
+    doc.style.setProperty('--ui-bg','#1d1c1a')
+    await act(async()=>{window.dispatchEvent(new Event('xyz:appearance'))})
+    expect(frame.srcdoc).toContain('data-theme="dark"')
+    expect(frame.srcdoc).toContain('--ui-bg:#1d1c1a')
+    expect(fetch).toHaveBeenCalledTimes(1)
+  } finally {
+    doc.style.removeProperty('--ui-bg')
+    doc.style.removeProperty('--ui-text')
+    delete doc.dataset.design
+    delete doc.dataset.theme
+  }
+})
 it('shows a recoverable export error and never renders the error document',async()=>{
   const fetch=vi.fn().mockResolvedValueOnce(new Response('<h1>proxy failure</h1>',{status:524})).mockResolvedValueOnce(new Response('<p>Recovered</p>',{headers:{'Content-Type':'text/html'}}));vi.stubGlobal('fetch',fetch)
   await mount();expect(node.textContent).toContain('HTTP 524');expect(node.querySelector('iframe')).toBeNull()

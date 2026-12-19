@@ -76,6 +76,8 @@ from podcast_prompts import SYSTEM_PROMPT, USER_PROMPT_TEMPLATE, MERGE_PROMPT, M
 class Summarizer:
     """Handles transcript summarization using LLM with retry logic."""
 
+    include_takeaways = True
+
     def __init__(self, api_key: Optional[str] = None, base_url: Optional[str] = None, 
                  model: Optional[str] = None, custom_endpoint: bool = False, model_options: Optional[dict] = None, generation_mode: str = "single"):
         """
@@ -147,7 +149,7 @@ class Summarizer:
         transcript_text = video_source_text(transcript.text,
             [{'start':s.start, 'end':s.end, 'text':s.text} for s in transcript.segments])
         self._reading_source = transcript_text
-        from transcript_reading import generate, playback_time
+        from transcript_reading import generate, playback_time, takeaway_suffix
         edition = generate(self, transcript_text, episode_title or podcast_title,
             formats=('summary',), progress=(lambda chars, *args: progress_callback(chars)) if progress_callback else None,
             duration=transcript.duration or 0, stage_callback=stage_callback)
@@ -171,11 +173,18 @@ class Summarizer:
                     text = '\n'.join('> '+line for line in text.splitlines())
                 points.append(KeyPoint(section['heading'], text, quote, timestamp))
         overview = edition['overview']
+        # Only publish bullets that survived review as part of the opening.
+        takeaways = edition.get('takeaways', [])
+        suffix = takeaway_suffix(takeaways)
+        if suffix and overview.endswith(suffix):
+            overview = overview.removesuffix(suffix)
+        else:
+            takeaways = []
         from summary_errors import delivery_notice
         for notice in dict.fromkeys(edition['notices']):
             overview = delivery_notice(overview, notice, transcript_text)
         return Summary(transcript.episode_id, episode_title, overview, points,
-                       list(dict.fromkeys(point.topic for point in points)), [])
+                       list(dict.fromkeys(point.topic for point in points)), takeaways)
 
     def _editorial_json(self, system, payload, timeout):
         from reading_editor import call_editor

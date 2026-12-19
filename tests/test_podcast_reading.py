@@ -102,6 +102,19 @@ def test_refinement_does_not_discard_distinct_evidence_for_the_same_claim():
     assert [p.original_quote for p in merged.key_points]==['Original example','Additional example']
 
 
+def test_html_reader_keeps_saved_takeaways_and_omits_empty_sections_and_links():
+    from viewer import export_html
+    summary = note([point('Second', 'B'), point('First', 'A')], overview='', topics=['A', 'B'])
+    html = export_html(summary)
+    assert html.index('<p>First</p>') < html.index('<p>Second</p>')
+    assert 'id="overview"' not in html and 'href="#overview"' not in html
+    assert 'href="#takeaways"' in html and 'id="takeaways"' in html
+    assert html.count('Track realized production.') == 1
+    summary.takeaways = ['  ']
+    html = export_html(summary)
+    assert 'Takeaways' not in html and 'href="#takeaways"' not in html
+
+
 def test_chinese_emphasis_renders_without_altering_original_quotes_or_code():
     from viewer import export_html, normalize_summary_markdown
     text='**供需是基础。**天气是催化。\n\n`**原样。**代码`'

@@ -64,8 +64,18 @@ def main():
         assert exported.evaluate('window.opener === null')
         assert exported.locator('iframe').get_attribute('sandbox') == ''
         assert "default-src 'none'" in frame.locator('meta[http-equiv="Content-Security-Policy"]').get_attribute('content')
+        expect(frame.locator('#takeaways li')).to_have_text('A takeaway')
+        exported.set_viewport_size({'width':1440,'height':900})
+        frame.get_by_role('link',name='Takeaways').click()
+        expect(frame.locator('#takeaways:target')).to_be_visible()
+        exported.get_by_role('button',name='Classic: switch to Editorial').click()
+        exported.get_by_role('button',name='Switch to light mode').click()
+        editorial = frame.locator('html[data-design="editorial"][data-theme="light"] body')
+        expect(editorial).to_have_css('background-color','rgb(252, 251, 248)')
         frame.locator('details summary').click(); expect(frame.locator('blockquote')).to_be_visible()
         exported.reload(); expect(frame.get_by_text('Benchmark key point', exact=True)).to_be_visible()
+        expect(editorial).to_have_css('background-color','rgb(252, 251, 248)')
+        result['checks']['html_saved_appearance_and_takeaways'] = True
         result['checks']['session_only_tab_refresh_opener_null'] = True
         result['checks']['native_quote_expansion'] = True
         for width, height in [(1440,900),(768,1024),(390,844)]:
