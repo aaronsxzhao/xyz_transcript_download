@@ -165,3 +165,19 @@ it('restores the dashboard content filter and all previously loaded pages, inclu
  expect(new URLSearchParams(vi.mocked(fetchLibrary).mock.calls[0][0]).get('kind')).toBe('podcast')
  expect(getCache<any>('library_page:dashboard_recent:v2:podcast').items).toHaveLength(24)
 })
+
+it('reuses both dashboard reads on a quick return but always honors explicit refresh',async()=>{
+ vi.mocked(fetchLibrary).mockResolvedValueOnce({items:[item('first')],next_cursor:null})
+ await mount(true)
+ await act(async()=>root.render(null))
+ await mount(true)
+ expect(fetchLibrary).toHaveBeenCalledOnce()
+ expect(fetchStats).toHaveBeenCalledOnce()
+ expect(titles()).toEqual(['Saved first'])
+ const refresh=node.querySelector<HTMLButtonElement>('[aria-label="Refresh recent content"]')!
+ expect(refresh.disabled).toBe(false)
+ vi.mocked(fetchLibrary).mockResolvedValueOnce({items:[item('new')],next_cursor:null})
+ await act(async()=>refresh.click())
+ expect(fetchLibrary).toHaveBeenCalledTimes(2)
+ expect(titles()).toEqual(['Saved new'])
+})

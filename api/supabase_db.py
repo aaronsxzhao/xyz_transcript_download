@@ -1018,13 +1018,32 @@ class SupabaseDatabase:
             raise RuntimeError('Task write was not confirmed')
         return outcome
 
-    def get_video_task(self, task_id: str, user_id: str = None, include_transcript: bool = True) -> Optional[dict]:
+    def get_video_task_progress(self, task_id: str, user_id: str) -> Optional[dict]:
+        """Read the persisted status without note bodies, source metadata or transcript."""
+        if not self.client or not user_id:
+            return None
+        from api.progress_payload import VIDEO_PROGRESS_FIELDS
+        columns = ",".join(sorted(VIDEO_PROGRESS_FIELDS - {"started_at"}))
+        rows = (self.client.table("video_tasks").select(columns)
+                .eq("id", task_id).eq("user_id", user_id).execute().data)
+        return rows[0] if rows else None
+
+    def get_video_task(self, task_id: str, user_id: str = None, include_transcript: bool = True,
+                       *, with_version_headers: bool = False) -> Optional[dict]:
         """Get a video task by ID."""
         if not self.client:
             return None
 
         cols = "*" if include_transcript else "id,user_id,url,platform,title,thumbnail,status,progress,task_dismissed,message,markdown,source_metadata,style,model,formats,quality,video_quality,extras,video_understanding,video_interval,grid_cols,grid_rows,duration,error,channel,channel_url,channel_avatar,published_at,created_at,updated_at"
+        if with_version_headers:
+            if not user_id:
+                return None
+            # One ownership-filtered snapshot. The default left join keeps tasks
+            # without any versions, including new and in-progress tasks.
+            cols += ",versions:video_task_versions(id,task_id,style,model_name,created_at)"
         query = self.client.table("video_tasks").select(cols).eq("id", task_id)
+        if with_version_headers:
+            query = query.order("created_at", desc=True, foreign_table="versions")
         if user_id:
             query = query.eq("user_id", user_id)
         result = query.execute()

@@ -567,11 +567,7 @@ class _SupabaseVideoTaskDB:
     def get_task(self, task_id: str, user_id: str = None, include_transcript: bool = True) -> Optional[dict]:
         if not user_id:
             return None
-        from execution_store import role, enabled
-        # Embedded API processes can retain the admission-time pending row
-        # after a durable worker has saved the finished note elsewhere.
-        # Only an actual worker may serve its own write-behind progress cache.
-        if role() == 'api' or (enabled() and role() != 'worker'):
+        if self.reads_persisted_state():
             return self._sb.get_video_task(task_id,user_id,include_transcript=include_transcript)
         with self._lock:
             cached = dict(self._cache.get(task_id) or {})
@@ -784,6 +780,14 @@ class _SupabaseVideoTaskDB:
         return self._sb.get_video_task_version(task_id, version_id)
 
     @staticmethod
+    def reads_persisted_state() -> bool:
+        # Embedded API processes can retain the admission-time pending row
+        # after a durable worker has saved the finished note elsewhere.
+        # Only an actual worker may serve its own write-behind progress cache.
+        from execution_store import role, enabled
+        return role() == 'api' or (enabled() and role() != 'worker')
+
+    @staticmethod
     def _cached_to_dict(cached: dict) -> dict:
         d = dict(cached)
         if isinstance(d.get("formats"), str):
@@ -909,6 +913,23 @@ class VideoTaskDB:
                 if resolved in batch and resolved not in {existing['url'] for existing in rows}:
                     rows.append({**row, 'url': resolved})
         return rows
+
+    def get_task_progress(self, task_id: str, user_id: str = None) -> Optional[dict]:
+        backend = self._backend
+        if isinstance(backend, _SupabaseVideoTaskDB) and backend.reads_persisted_state():
+            return backend._sb.get_video_task_progress(task_id, user_id)
+        return self.get_task(task_id, user_id, include_transcript=False)
+
+    def get_note(self, task_id: str, user_id: str = None) -> Optional[dict]:
+        backend = self._backend
+        if isinstance(backend, _SupabaseVideoTaskDB) and backend.reads_persisted_state():
+            from article_markdown import readable_article_task
+            return readable_article_task(backend._sb.get_video_task(
+                task_id, user_id, include_transcript=False, with_version_headers=True))
+        task = self.get_task(task_id, user_id, include_transcript=False)
+        if task:
+            task["versions"] = self.get_versions(task_id, include_content=False)
+        return task
 
     def list_progress_tasks(self, user_id: str = None, known_ids: list[str] = ()) -> List[dict]:
         if isinstance(self._backend, _SupabaseVideoTaskDB):

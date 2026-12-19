@@ -44,7 +44,7 @@ import {
   type ProcessingJob,
 } from "../lib/api";
 import { useStore, updateTime } from "../lib/store";
-import { useWarmCache, getCache, setCache, CacheKeys } from "../lib/cache";
+import { useWarmCache, getCache, setCache, CacheKeys, startListRead, freshList } from "../lib/cache";
 import { useToast } from "../components/Toast";
 import NoteCard from "../components/NoteCard";
 import DashboardRecent from "../components/DashboardRecent";
@@ -88,7 +88,7 @@ export default function Dashboard() {
     status: readingStatus,
     retry: retryReading,
   } = useVerifiedReading();
-  const [stats, setStats] = useState<Stats | null>(null);
+  const [stats, setStats] = useState<Stats | null>(() => getCache(CacheKeys.STATS));
   const [recentRevision, setRecentRevision] = useState(0);
   const dataVersion = useRef(0);
   const mounted = useRef(true);
@@ -96,7 +96,7 @@ export default function Dashboard() {
     setStats(value);
     setLoading(false);
   });
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!stats);
   usePageTiming("dashboard", !loading, CacheKeys.STATS);
   const [error, setError] = useState("");
   const [episodeUrl, setEpisodeUrl] = useState("");
@@ -260,11 +260,13 @@ export default function Dashboard() {
     setError("");
     const cached = getCache<Stats>(CacheKeys.STATS);
     if (cached) { setStats(cached); setLoading(false); }
+    if (version === 1 && freshList(CacheKeys.STATS)) return;
+    const save = startListRead();
     try {
       const data = await fetchStats();
       if (!current()) return;
       setStats(data);
-      setCache(CacheKeys.STATS, data, owner);
+      save(CacheKeys.STATS, data, owner);
     } catch (reason) {
       if (current()) setError(reason instanceof Error ? reason.message : "Cannot refresh dashboard statistics. Saved numbers may be out of date.");
     } finally { if (current()) setLoading(false); }

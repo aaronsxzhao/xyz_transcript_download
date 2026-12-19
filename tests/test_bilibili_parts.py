@@ -88,6 +88,8 @@ def test_share_link_resolves_before_complete_manifest_read(monkeypatch, prefix):
     assert 'Cookie' not in get.call_args_list[0].kwargs['headers']
     assert get.call_args_list[1].kwargs['params'] == {'bvid':'BV1zZrCBoEie'}
     redirect.close.assert_called_once()
+    assert d.get_metadata(parts[1]['url']).duration == 120
+    assert get.call_count == 2  # One redirect and one view API request.
 
 
 @pytest.mark.parametrize('target', ['http://127.0.0.1/private', 'https://evil.example/video/BV1abc',

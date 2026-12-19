@@ -166,13 +166,14 @@ def test_progress_reads_accepted_state_without_fetching_transcript(monkeypatch):
     db = Mock()
     before = {'id': 'progress-only', 'status': 'summarizing', 'progress': 80}
     accepted = {**before, 'status': 'cancelled', 'message': 'Cancelled'}
-    db.get_task.side_effect = [before, accepted]
+    db.get_task_progress.side_effect = [before, accepted]
     db.update_task.return_value = 'terminal'
     monkeypatch.setattr(routes, '_attempt_superseded', lambda task: False)
     monkeypatch.setattr(routes, 'is_video_task_cancelled', lambda task: False)
     broadcast = Mock()
     monkeypatch.setattr(routes, '_broadcast_from_thread', broadcast)
     routes._update_task_status(db, 'progress-only', 'summarizing', 75, 'Checking', 'owner')
-    assert db.get_task.call_args_list == [call('progress-only', 'owner', include_transcript=False)] * 2
+    db.get_task.assert_not_called()
+    assert db.get_task_progress.call_args_list == [call('progress-only', 'owner')] * 2
     assert db.update_task.call_args.args[1]['progress'] == 80
     broadcast.assert_called_once_with('progress-only', accepted, 'owner')

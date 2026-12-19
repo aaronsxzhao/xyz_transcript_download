@@ -1251,15 +1251,22 @@ class BilibiliDownloader(YtdlpDownloader):
         A failed API read is not evidence that the video contains only one part.
         Never silently fall back to yt-dlp's first-part metadata here.
         """
+        self._manifest_metadata = None
         self._parts = None
         self._parts_failure = ''
         metadata = self.get_metadata(url)
         if self._parts is None and metadata and metadata.url != url:
             canonical = normalize_video_url(metadata.url, 'bilibili')
             if self._extract_bvid(canonical) or self._extract_aid(canonical):
-                self.get_metadata(canonical)
+                metadata = self.get_metadata(canonical)
         if not self._parts:
             raise VideoDownloadError(self._parts_failure or 'Could not read the complete Bilibili part list. Retry the request; no first-part-only result was accepted.', 'PARTS_UNAVAILABLE')
+        # The same task immediately asks for the admitted part's metadata.
+        # Reuse only this successful manifest and only for that exact part.
+        from bilibili_parts import selected_part
+        page = selected_part(self.resolved_url) or 1
+        if metadata and page <= len(self._parts) and metadata.url == self.resolved_url:
+            self._manifest_metadata = (self._parts[page - 1]['url'], metadata)
         return self._parts
 
     @staticmethod
@@ -1277,6 +1284,10 @@ class BilibiliDownloader(YtdlpDownloader):
         import requests
 
         normalized_url = normalize_video_url(url, "bilibili")
+        snapshot = getattr(self, '_manifest_metadata', None)
+        self._manifest_metadata = None
+        if snapshot and snapshot[0] == normalized_url:
+            return snapshot[1]
         if (urlparse(normalized_url).hostname or '').lower() in ('b23.tv', 'www.b23.tv'):
             normalized_url = self._resolve_short_url(normalized_url)
         self.resolved_url = normalized_url

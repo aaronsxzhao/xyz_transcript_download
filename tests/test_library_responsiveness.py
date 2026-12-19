@@ -106,3 +106,39 @@ def test_cloud_episode_annotations_are_page_scoped_and_use_counts():
     for query in (transcripts, summaries):
         query.eq.assert_called_once_with("user_id", "owner")
         query.in_.assert_called_once_with("episode_id", ["visible"])
+
+
+def test_embedded_note_and_progress_queries_are_scoped_and_omit_heavy_fields(monkeypatch):
+    from api.supabase_db import SupabaseDatabase
+    from api.progress_payload import VIDEO_PROGRESS_FIELDS
+    from video_task_db import VideoTaskDB, _SupabaseVideoTaskDB
+
+    monkeypatch.setenv("PROCESSING_DURABLE_QUEUE", "1")
+    monkeypatch.setenv("PROCESSING_ROLE", "embedded")
+    client = Mock()
+    cloud = object.__new__(SupabaseDatabase)
+    cloud.client = client
+    db = object.__new__(VideoTaskDB)
+    db._backend = object.__new__(_SupabaseVideoTaskDB)
+    db._backend._sb = cloud
+    query = client.table.return_value
+    query.select.return_value = query.eq.return_value = query.order.return_value = query
+
+    query.execute.return_value.data = [{"id": "v", "markdown": "Note", "versions": []}]
+    assert db.get_note("v", "owner")["versions"] == []
+    query.execute.assert_called_once()
+    columns = query.select.call_args.args[0]
+    assert "transcript" not in columns and "content" not in columns
+    assert "versions:video_task_versions(id,task_id,style,model_name,created_at)" in columns
+    query.order.assert_called_once_with("created_at", desc=True, foreign_table="versions")
+    assert [call.args for call in query.eq.call_args_list] == [("id", "v"), ("user_id", "owner")]
+    query.reset_mock()
+    query.execute.return_value.data = [{"id": "v", "status": "cancelled"}]
+    assert db.get_task_progress("v", "owner")["status"] == "cancelled"
+    assert set(query.select.call_args.args[0].split(",")) == VIDEO_PROGRESS_FIELDS - {"started_at"}
+    assert [call.args for call in query.eq.call_args_list] == [("id", "v"), ("user_id", "owner")]
+    query.execute.assert_called_once()
+    query.reset_mock()
+    assert db.get_note("v", None) is None
+    assert db.get_task_progress("v", None) is None
+    query.execute.assert_not_called()
