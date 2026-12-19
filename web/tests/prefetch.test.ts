@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { authFetch, fetchVideoTask } from '../src/lib/api'
+import { authFetch, fetchVideoTask, generateVideoNote } from '../src/lib/api'
 import { clearTokens } from '../src/lib/auth'
-import { CacheKeys, getCache } from '../src/lib/cache'
+import { CacheKeys, getCache, setCache } from '../src/lib/cache'
 import { prefetchSummary, prefetchVideoNote, cancelPrefetch } from '../src/lib/summaryPrefetch'
 
 vi.mock('../src/lib/pages', () => ({ preloadPage: vi.fn() }))
@@ -96,4 +96,13 @@ it('prefetches only the first episode page and shares it with navigation', async
   finish(Response.json([{eid:'first',pid:'channel'}]))
   await opened
   await vi.waitFor(()=>expect(getCache(CacheKeys.EPISODES('channel'))).toEqual([{eid:'first',pid:'channel'}]))
+})
+
+it('excludes only the acknowledged task when generation reuses a saved id',async()=>{
+  setCache(CacheKeys.VIDEO_NOTE('one'),{markdown:'original'})
+  setCache(CacheKeys.VIDEO_NOTE('other'),{markdown:'keep'})
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce(Response.json({task_id:'one'})))
+  await generateVideoNote({url:'https://example.com/video'})
+  expect(getCache(CacheKeys.VIDEO_NOTE('one'))).toBeNull()
+  expect(getCache(CacheKeys.VIDEO_NOTE('other'))).toEqual({markdown:'keep'})
 })

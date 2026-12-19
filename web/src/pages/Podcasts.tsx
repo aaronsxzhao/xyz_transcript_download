@@ -8,7 +8,7 @@ import { Radio, Plus, Trash2, RefreshCw, Loader2, ExternalLink, ArrowLeft, Chevr
 import { fetchPodcasts, addPodcast, removePodcast, refreshPodcast, uploadLocalPodcastAudio, type Podcast } from '../lib/api'
 import { useToast } from '../components/Toast'
 import PlatformIcon, { PLATFORM_COLORS } from '../components/PlatformIcon'
-import { useWarmCache, getCache, setCache, CacheKeys } from '../lib/cache'
+import { useWarmCache, getCache, setCache, CacheKeys, freshList, startListRead } from '../lib/cache'
 import { getAccountId } from '../lib/preferences'
 import { prefetchEpisodes, cancelPrefetch } from '../lib/summaryPrefetch'
 import { usePageTiming } from '../lib/pageTiming'
@@ -76,7 +76,7 @@ export default function Podcasts() {
   }, [setSearchParams])
 
   const listRequest = useRef(0)
-  useEffect(() => { currentRoute.current = location.key; loadPodcasts(); return () => { listRequest.current++; currentRoute.current = null } }, [])
+  useEffect(() => { currentRoute.current = location.key; if (!freshList(CacheKeys.PODCASTS)) void loadPodcasts(); return () => { listRequest.current++; currentRoute.current = null } }, [])
 
   function changePodcasts(change: (rows: Podcast[]) => Podcast[]) {
     const owner = getAccountId()
@@ -91,13 +91,14 @@ export default function Podcasts() {
 
   async function loadPodcasts() {
     const owner = getAccountId()
+    const save = startListRead()
     const request = ++listRequest.current
     setError('')
     try {
       const data = await fetchPodcasts()
       if (owner !== getAccountId() || request !== listRequest.current) return
       setPodcasts(data)
-      setCache(CacheKeys.PODCASTS, data, owner)
+      save(CacheKeys.PODCASTS, data, owner)
     } catch (err) {
       if (owner !== getAccountId() || request !== listRequest.current) return
       console.error('Failed to load podcasts:', err)

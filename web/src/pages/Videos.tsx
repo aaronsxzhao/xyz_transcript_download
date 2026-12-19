@@ -1,7 +1,7 @@
 import { useListReturn } from '../lib/listReturn'
 import { useWarmCache } from '../lib/cache'
 import LoadError from '../components/LoadError'
-import { getCache, hydrateCache, setCache, CacheKeys } from '../lib/cache'
+import { getCache, hydrateCache, setCache, CacheKeys, freshList, startListRead } from '../lib/cache'
 import { getAccountId } from '../lib/preferences'
 import { usePageTiming } from '../lib/pageTiming'
 import { useCallback, useEffect, useState, useMemo, useRef } from 'react'
@@ -109,13 +109,14 @@ export default function Videos() {
 
   // Load channel list (called on mount and after mutations)
   const loadChannels = useCallback(async () => {
+    const save = startListRead()
     const owner = getAccountId()
     setError('')
     try {
       const data = await fetchVideoChannels()
       if (owner !== getAccountId()) return
       setChannels(data.channels)
-      setCache(CacheKeys.VIDEO_CHANNELS, data.channels, owner)
+      save(CacheKeys.VIDEO_CHANNELS, data.channels, owner)
     } catch (e) {
       console.error('Failed to load channels:', e)
       if (owner !== getAccountId()) return
@@ -167,7 +168,7 @@ export default function Videos() {
 
   // Initial load
   useEffect(() => {
-    loadChannels()
+    if (!freshList(CacheKeys.VIDEO_CHANNELS)) void loadChannels()
   }, [loadChannels])
 
   useEffect(() => {

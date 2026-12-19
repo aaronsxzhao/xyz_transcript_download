@@ -243,6 +243,25 @@ export function getCache<T>(key: string): T | null {
     } catch {}
   return null;
 }
+// Only confirmed lists from this document can skip a read. Disk entries are
+// previews: a reload always consumes the authenticated startup request.
+let confirmedLists = new WeakSet<object>();
+export function expireLists() {
+  confirmedLists = new WeakSet();
+}
+export function startListRead() {
+  const lists = confirmedLists;
+  return (key: string, data: object, owner: string) => {
+    if (lists !== confirmedLists || owner !== getAccountId()) return;
+    lists.add(data);
+    setCache(key, data, owner);
+  };
+}
+export function freshList<T extends object>(key: string, maxAge = 30000): T | null {
+  const data = getCache<T>(key);
+  const age = getCacheAge(key);
+  return data && confirmedLists.has(data) && age !== null && age >= 0 && age < maxAge ? data : null;
+}
 export function getCacheAge(key: string): number | null {
   const entry = memory.get(scoped(key));
   return entry ? Date.now() - entry.timestamp : null;
@@ -270,9 +289,8 @@ export function setCache<T>(key: string, data: T, owner = getAccountId()) {
     try {
       localStorage.setItem(name, JSON.stringify(entry));
     } catch {}
-  const epoch = revision;
   enqueue((db) => {
-    if (epoch === revision && owner === getAccountId() && memory.has(name)) {
+    if (owner === getAccountId() && memory.get(name) === entry) {
       const tx = db.transaction("entries", "readwrite");
       tx.objectStore("entries").put(entry);
     }
@@ -291,6 +309,7 @@ export function removeCache(key: string) {
 }
 export function clearCache() {
   revision++;
+  expireLists();
   memory.clear();
   hydration.clear();
   removeStoredEntries(key => key.startsWith(CACHE_PREFIX));
@@ -304,6 +323,8 @@ export function clearCache() {
  */
 export const CacheKeys = {
   STATS: "stats",
+  RECENT_PAGE: "library_page:dashboard_recent:v2:",
+  SOURCES: "library_page:sources",
   SETTINGS: "settings",
   PODCASTS: "podcasts",
   PODCAST: (pid: string) => `podcast_${pid}`,
@@ -370,12 +391,18 @@ export async function fetchWithCache<T>(
 /** Invalidate only related account data; keep unrelated pages warm. */
 export function invalidateForMutation(url: string): void {
   const path = new URL(url, location.origin).pathname.replace(/^\/api\//, "");
+  const task = /^video-notes\/tasks\/([^/]+)(?:\/(?:summary|retry|cancel|dismiss|review-coverage))?$/.exec(path);
+  let note: string | undefined;
+  if (task) {
+    try { note = CacheKeys.VIDEO_NOTE(decodeURIComponent(task[1])); } catch {}
+  }
   let prefixes: string[];
   if (path === "settings" || path === "notion/token") prefixes = ["settings"];
   else if (/^(cookies|notion)/.test(path)) prefixes = [];
+  else if (/^video-notes\/upload(?:\/|$)/.test(path)) return;
   else if (/^video-notes/.test(path))
     prefixes = [
-      "video_",
+      note || path === "video-notes/generate-json" ? CacheKeys.VIDEO_CHANNELS : "video_",
       "channel_",
       "recent_videos",
       "library_page:",
@@ -397,24 +424,25 @@ export function invalidateForMutation(url: string): void {
       "stats",
     ];
   else prefixes = [];
+  if (!prefixes.length) return;
+  if (prefixes.includes("stats")) expireLists();
   const accountPrefix = `${CACHE_PREFIX}${getAccountId()}:`;
   revision++;
   const matches = (key: string) =>
       key.startsWith(accountPrefix) &&
-      prefixes.some((prefix) =>
-        key.slice(accountPrefix.length).startsWith(prefix),
-      );
+      ((note && key === accountPrefix + note) || prefixes.some(prefix => key.startsWith(prefix, accountPrefix.length)));
   removeStoredEntries(matches);
   for (const key of memory.keys())
     if (matches(key)) memory.delete(key);
   enqueue((db) => {
     const tx = db.transaction("entries", "readwrite");
-    const cursor = tx.objectStore("entries").openCursor();
+    const store = tx.objectStore("entries");
+    const cursor = store.openKeyCursor();
     cursor.onsuccess = () => {
       const row = cursor.result;
       if (!row) return;
       const key = String(row.key);
-      if (matches(key)) row.delete();
+      if (matches(key)) store.delete(row.primaryKey);
       row.continue();
     };
   });

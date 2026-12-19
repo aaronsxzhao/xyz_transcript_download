@@ -8,7 +8,7 @@ import CachedImage from '../components/CachedImage'
 import { useWarmCache } from '../lib/cache'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { getCache, setCache } from '../lib/cache'
+import { CacheKeys, getCache, freshList, startListRead } from '../lib/cache'
 import { getAccountId, getPreference, setPreference } from '../lib/preferences'
 import { prefetchSummary, prefetchVideoNote, cancelPrefetch } from '../lib/summaryPrefetch'
 import { usePageTiming } from '../lib/pageTiming'
@@ -28,10 +28,15 @@ export default function Library() {
   const query = params.get('q') || ''; const kind = params.get('kind') || ''; const status = 'completed'; const source = params.get('source') || ''; const sort = params.get('sort') || 'newest'
   const filterKey = new URLSearchParams({q:query,kind,status,source,sort}).toString()
   const cacheKey = 'library_page:v7:' + filterKey
+  // The dashboard has the same newest completed rows, but a different
+  // page size. Use them for first paint only, never for pagination.
+  const [initial] = useState(() => getCache<LibraryPage>(cacheKey))
+  const preview = () => !query && !source && !kind && sort === 'newest'
+    ? freshList<LibraryPage>(CacheKeys.RECENT_PAGE)?.items : undefined
   const [loadedFilter, setLoadedFilter] = useState(filterKey)
-  const [items, setItems] = useState<Item[]>(() => getCache<LibraryPage>(cacheKey)?.items || [])
-  const [cursor, setCursor] = useState<string | null>(() => getCache<LibraryPage>(cacheKey)?.next_cursor || null)
-  const [loading, setLoading] = useState(() => !getCache(cacheKey))
+  const [items, setItems] = useState<Item[]>(() => initial?.items || preview() || [])
+  const [cursor, setCursor] = useState<string | null>(initial?.next_cursor || null)
+  const [loading, setLoading] = useState(!initial && !items.length)
   const request = useRef(0)
   const failedCursor = useRef('')
   const confirmedFilter = useRef<string | null>(null)
@@ -48,7 +53,10 @@ export default function Library() {
   useConnectionRecovery(() => setSourceAttempt(value => value + 1), sourcesError)
   useEffect(() => {
     if (loading) return
+    const cached = freshList<string[]>(CacheKeys.SOURCES)
+    if (!sourceAttempt && cached) { setSources(cached); return }
     const abort = new AbortController(); const owner = getAccountId()
+    const save = startListRead()
     const catalog: string[] = []; const cursors = new Set<string>()
     let active = true
     setSourcesError(false); setSourcesLoading(true)
@@ -58,8 +66,12 @@ export default function Library() {
         const page = await fetchLibrarySources(cursor, abort.signal)
         if (!active || owner !== getAccountId()) return
         catalog.push(...page.sources)
-        setSources([...new Set(catalog)])
-        if (!page.next_cursor) return
+        const unique = [...new Set(catalog)]
+        setSources(unique)
+        if (!page.next_cursor) {
+          save(CacheKeys.SOURCES, unique, owner)
+          return
+        }
         if (cursors.has(page.next_cursor)) throw new Error('Source cursor did not advance')
         cursor = page.next_cursor; cursors.add(cursor)
       } while (active)
@@ -71,6 +83,7 @@ export default function Library() {
   useReadingPosition('library:' + filterKey, undefined, !loading && loadedFilter === filterKey)
   const update = (key: string, value: string) => { const next = new URLSearchParams(params); value ? next.set(key, value) : next.delete(key); setParams(next, { replace: true }) }
   async function load(nextCursor = '') {
+    const save = startListRead()
     const owner = getAccountId(); const attempt = ++request.current
     controller.current?.abort(); controller.current = new AbortController()
     setError(''); setRefreshing(true)
@@ -81,7 +94,7 @@ export default function Library() {
       confirmedFilter.current = filterKey
       const next = nextCursor ? [...items, ...result.items.filter(row => !items.some(old => old.kind === row.kind && old.id === row.id))] : result.items
       setItems(next)
-      setCache(cacheKey, {...result,items:next,cachedAt:Date.now()}, owner)
+      save(cacheKey, {...result,items:next}, owner)
       setLoadedFilter(filterKey)
       setCursor(result.next_cursor)
     } catch (e) {
@@ -91,17 +104,17 @@ export default function Library() {
     }
   }
   useEffect(() => {
-    const cached = getCache<LibraryPage & {cachedAt?:number}>(cacheKey)
+    const cached = getCache<LibraryPage>(cacheKey)
     setError('')
     if(cached){setItems(cached.items);setCursor(cached.next_cursor);setLoadedFilter(filterKey);setLoading(false);setRefreshing(false)}
     else {setCursor(null);setRefreshing(true)}
-    const timer = cached && Date.now() - (cached.cachedAt || 0) < 60000 ? undefined : setTimeout(() => void load(), query || source ? 250 : 0)
+    const timer = freshList(cacheKey, 60000) ? undefined : setTimeout(() => void load(), query || source ? 250 : 0)
     return () => { clearTimeout(timer); request.current++; controller.current?.abort() }
   }, [filterKey])
   const shown = items.filter(item => item.status === 'completed')
   const groups = groupLibrarySeries(shown)
   return <div className="workspace-page space-y-5 w-full library-workspace">
-    <header className="flex flex-wrap gap-4 items-center justify-between"><div className="min-w-0 flex-1"><h1 className="page-title text-3xl font-semibold tracking-tight">Library</h1><p className="text-gray-400 mt-1">Your summaries, ready to pick up where you left off.</p></div><Button aria-label={refreshing ? "Refreshing library" : "Refresh library"} disabled={refreshing} onClick={() => void load()} className="inline-flex items-center gap-2 px-4 py-2.5 bg-dark-surface border border-dark-border rounded-lg disabled:opacity-60"><RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} /><span className="hidden sm:inline">{refreshing ? 'Refreshing…' : 'Refresh library'}</span></Button></header>
+    <header className="flex flex-wrap gap-4 items-center justify-between"><div className="min-w-0 flex-1"><h1 className="page-title text-3xl font-semibold tracking-tight">Library</h1><p className="text-gray-400 mt-1">Your summaries, ready to pick up where you left off.</p></div><Button aria-label={refreshing ? "Refreshing library" : "Refresh library"} disabled={refreshing} onClick={() => { void load(); setSourceAttempt(value => value + 1) }} className="inline-flex items-center gap-2 px-4 py-2.5 bg-dark-surface border border-dark-border rounded-lg disabled:opacity-60"><RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} /><span className="hidden sm:inline">{refreshing ? 'Refreshing…' : 'Refresh library'}</span></Button></header>
     {loadedFilter!==filterKey && !refreshing && <p role="status" className="text-sm text-gray-400">Showing previous results. Retry to apply your new filters.</p>}
     {error && <LoadError message={error} onRetry={() => void load(failedCursor.current)} />}
     <div className="library-filters">

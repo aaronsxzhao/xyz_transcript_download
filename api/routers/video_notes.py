@@ -253,7 +253,7 @@ def _update_task_status(db, task_id: str, status: str, progress: float = 0,
     """
     if _attempt_superseded(task_id) or (status not in ("cancelled", "failed") and is_video_task_cancelled(task_id)):
         return
-    current_task = db.get_task(task_id, user_id, include_transcript=False)
+    current_task = db.get_task_progress(task_id, user_id)
     current_progress = 0.0
     if current_task:
         try:
@@ -272,7 +272,7 @@ def _update_task_status(db, task_id: str, status: str, progress: float = 0,
         _invalidate_list_cache(user_id)
     # Read the accepted state after ordered writes; rejected events must not
     # be broadcast as though they were persisted.
-    task = db.get_task(task_id, user_id, include_transcript=False)
+    task = db.get_task_progress(task_id, user_id)
     if task:
         _broadcast_from_thread(task_id, task, user_id)
 
@@ -1544,10 +1544,11 @@ def get_task(task_id: str, view: str = Query("full", pattern="^(full|note)$"), u
     from video_task_db import get_video_task_db
     db = get_video_task_db()
     user_id = user.id if user else None
-    task = db.get_task(task_id, user_id, include_transcript=view == "full")
+    task = db.get_note(task_id, user_id) if view == "note" else db.get_task(task_id, user_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    task["versions"] = db.get_versions(task_id, include_content=view == "full")
+    if view == "full":
+        task["versions"] = db.get_versions(task_id, include_content=True)
     if task.get('style') == 'original' and task.get('platform') in ('twitter', 'substack', 'web'):
         from article_markdown import repair_article_markdown
         task['versions'] = [{**v, 'content': repair_article_markdown(v['content'])} if v.get('content') and v.get('style') == 'original' else v for v in task['versions']]

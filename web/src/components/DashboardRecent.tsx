@@ -7,7 +7,7 @@ import {useEffect, useRef, useState} from 'react'
 import {Link} from 'react-router-dom'
 import {RefreshCw} from 'lucide-react'
 import {type LibraryPage} from '../lib/api'
-import {getCache, setCache, useWarmCache} from '../lib/cache'
+import {CacheKeys, getCache, freshList, startListRead, useWarmCache} from '../lib/cache'
 import {getAccountId} from '../lib/preferences'
 import LoadError from './LoadError'
 import NoteCard from './NoteCard'
@@ -31,16 +31,17 @@ export default function DashboardRecent({revision}: {revision:number}) {
 function RecentFeed({kind,revision}: {kind:Kind;revision:number}) {
   const {design} = useAppearance()
   const featured = design === 'editorial' && kind === ''
-  const key='library_page:dashboard_recent:v2:'+kind
+  const key=CacheKeys.RECENT_PAGE+kind
   const [page,setPage]=useState<LibraryPage>(()=>getCache(key)||{items:[],next_cursor:null})
-  const [loading,setLoading]=useState(true),[error,setError]=useState('')
+  const [loading,setLoading]=useState(()=>!freshList(key)),[error,setError]=useState('')
   const restoreCount=useRef(dashboardReturnPosition()?.kind===kind ? dashboardReturnPosition()!.count : 0)
-  const controller=useRef<AbortController>(),confirmed=useRef<string|false>(false),failedCursor=useRef('')
+  const controller=useRef<AbortController>(),confirmed=useRef(false),failedCursor=useRef('')
   useWarmCache<LibraryPage>(key,value=>{if(!confirmed.current)setPage(value)})
   async function load(cursor='',restore=false) {
     if(cursor && controller.current)return
     controller.current?.abort()
     const request=new AbortController(),owner=getAccountId()
+    const save=startListRead()
     controller.current=request
     const current=()=>controller.current===request && !request.signal.aborted && owner===getAccountId()
     setLoading(true);setError('')
@@ -49,16 +50,22 @@ function RecentFeed({kind,revision}: {kind:Kind;revision:number}) {
       const result=await fetchGroupedLibraryPage(filters,cursor,request.signal,restore?restoreCount.current:0)
       if(!current())return
       result.items=result.items.filter(item=>item.status==='completed')
-      confirmed.current=owner
-      setPage(previous=>cursor?{...result,items:[...new Map([...previous.items,...result.items].map(item=>[item.kind+':'+item.id,item])).values()]}:result)
+      confirmed.current=true
+      const next=cursor?{...result,items:[...new Map([...page.items,...result.items].map(item=>[item.kind+':'+item.id,item])).values()]}:result
+      setPage(next)
+      save(key,next,owner)
     } catch(reason) {
       if(current()){failedCursor.current=cursor;setError(reason instanceof Error?reason.message:'Cannot load recent content')}
     } finally {
       if(current()){controller.current=undefined;setLoading(false)}
     }
   }
-  useEffect(()=>{void load('',true);return()=>controller.current?.abort()},[revision])
-  useEffect(()=>{if(confirmed.current)setCache(key,page,confirmed.current)},[key,page])
+  useEffect(()=>{
+    const cached=freshList<LibraryPage>(key)
+    if(revision || !cached || cached.items.length < restoreCount.current) void load('',true)
+    else setLoading(false)
+    return()=>controller.current?.abort()
+  },[revision])
   const groups=groupLibrarySeries(page.items)
   const hasFeature=featured && groups[0] && !groups[0].series
   const card=(group:typeof groups[number],index:number)=>group.series?<SeriesCard key={group.key} group={group} priority={index===0}/>:<NoteCard key={group.key} item={group.items[0]} priority={index===0} featured={featured&&index===0}/>

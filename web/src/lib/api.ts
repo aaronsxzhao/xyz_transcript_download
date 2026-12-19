@@ -5,7 +5,7 @@ import { bufferResponse, requestWithDeadline } from './requestDeadline'
 
 import { getAccessToken, getAuthGeneration, getRefreshToken, accessTokenNeedsRefresh, refreshToken } from './auth'
 import { getAccountId, getPreference, setPreference } from './preferences'
-import { CacheKeys, getCache, setCache, invalidateForMutation } from './cache'
+import { CacheKeys, getCache, setCache, removeCache, invalidateForMutation } from './cache'
 
 import { takeStartupRead } from './startupReads'
 
@@ -649,6 +649,8 @@ export async function generateVideoNote(data: VideoNoteRequest): Promise<{ task_
   if (typeof parsed.task_id !== 'string' || !parsed.task_id.trim()) {
     throw new Error('Video note request failed: server response missing task_id')
   }
+  assertSessionGeneration(generation)
+  if (!parsed.skipped) removeCache(CacheKeys.VIDEO_NOTE(parsed.task_id))
   return { task_id: parsed.task_id, ...(parsed.skipped ? {skipped:true} : {}) }
 }
 

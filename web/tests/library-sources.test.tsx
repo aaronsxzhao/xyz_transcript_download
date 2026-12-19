@@ -4,7 +4,7 @@ import {createRoot} from 'react-dom/client'
 import {MemoryRouter} from 'react-router-dom'
 import {afterEach,beforeEach,expect,it,vi} from 'vitest'
 import Library from '../src/pages/Library'
-import {clearCache,setCache} from '../src/lib/cache'
+import {clearCache,setCache,startListRead,CacheKeys} from '../src/lib/cache'
 
 const api=vi.hoisted(()=>({fetchLibrary:vi.fn(),fetchLibrarySources:vi.fn()}))
 vi.mock('../src/lib/api',async load=>({...await load<object>(),...api}))
@@ -73,4 +73,24 @@ it('does not let a late cache notification replace confirmed paginated results',
  expect(node.textContent).toContain('Older note')
  expect(node.textContent).toContain('Visible note')
  expect(node.textContent).not.toContain('No matching notes')
+})
+
+it('paints recent notes without borrowing a dashboard cursor and reuses only complete source lists',async()=>{
+ const preview={id:'recent',title:'Recent preview',source:'Recent show',kind:'podcast',status:'completed',date:'2026-10-25'}
+ startListRead()(CacheKeys.RECENT_PAGE,{items:[preview],next_cursor:'dashboard-only'},'local')
+ api.fetchLibrarySources.mockResolvedValue({sources:['Recent show'],next_cursor:null})
+ let finish!:(value:unknown)=>void
+ api.fetchLibrary.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
+ await render()
+ expect(node.textContent).toContain('Recent preview')
+ expect(node.textContent).not.toContain('Show more notes')
+ await vi.waitFor(()=>expect(api.fetchLibrary).toHaveBeenCalledOnce())
+ await act(async()=>finish({items:[{...preview,title:'Full page'}],next_cursor:'older'}))
+ expect(node.textContent).toContain('Full page')
+ expect(node.textContent).toContain('Show more notes')
+ await act(async()=>root.render(null))
+ await render()
+ expect(node.textContent).toContain('Full page')
+ expect(api.fetchLibrarySources).toHaveBeenCalledOnce()
+ expect(api.fetchLibrary).toHaveBeenCalledOnce()
 })

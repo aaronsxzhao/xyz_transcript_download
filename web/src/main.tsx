@@ -10,8 +10,23 @@ import './appearance.css'
 import { registerPublicCache } from './lib/publicCache'
 import {recoverPageImport} from './lib/chunkRecovery'
 import {clearLegacyNotionTokens} from './lib/notionSession'
+import {expireLists} from './lib/cache'
+import {useStore} from './lib/store'
 
 clearLegacyNotionTokens()
+
+// A task can finish while the dashboard is unmounted, by push or polling.
+useStore.subscribe((state, prior) => {
+  if (state.videoTasks !== prior.videoTasks &&
+      state.videoTasks.some((task,i) => task.status === 'success' &&
+        (prior.videoTasks[i]?.id !== task.id || prior.videoTasks[i]?.status !== task.status))) expireLists()
+  if (state.jobs !== prior.jobs &&
+      state.jobs.some((job,i) => job.status === 'completed' &&
+        (prior.jobs[i]?.job_id !== job.job_id || prior.jobs[i]?.status !== job.status))) expireLists()
+})
+window.addEventListener('storage', event => {
+  if (!event.key || event.key.startsWith('xyz_cache_')) expireLists()
+})
 
 // Optional tools have their own inline boundaries. Only a replaced route
 // controller should refresh the document automatically.
