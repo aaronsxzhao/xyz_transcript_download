@@ -1208,7 +1208,10 @@ class BilibiliDownloader(YtdlpDownloader):
             host = (parsed.hostname or '').lower()
             if parsed.scheme not in ('http', 'https') or parsed.username or parsed.password or parsed.port not in (None, 80, 443):
                 break
-            if host in ('bilibili.com', 'www.bilibili.com', 'm.bilibili.com') and re.fullmatch(r'/video/(?:BV[\w]+|av\d+)/?', parsed.path):
+            # b23.tv can redirect to a localized video path (Bilibili overseas-transform locale list).
+            if host in ('bilibili.com', 'www.bilibili.com', 'm.bilibili.com') and re.fullmatch(
+                r'/(?:(?:zh-Hans|zh-Hant|en|th|vi|id|ja|ar|pt|es|tr|ru|ms)/)?video/(?:BV\w+|av\d+)/?', parsed.path
+            ):
                 return normalize_video_url(current, 'bilibili')
             if host not in ('b23.tv', 'www.b23.tv'):
                 break

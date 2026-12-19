@@ -70,8 +70,12 @@ def test_api_manifest_uses_part_duration_and_title(monkeypatch):
     assert 'P1/3' in d.get_metadata(BASE+'?p=1').title
 
 
-def test_share_link_resolves_before_complete_manifest_read(monkeypatch):
-    redirect = Mock(status_code=302, headers={'Location': BASE+'?p=2&share_source=copy'})
+@pytest.mark.parametrize('prefix', [
+    '', 'zh-Hans/', 'zh-Hant/', 'en/', 'th/', 'vi/', 'id/', 'ja/', 'ar/', 'pt/', 'es/', 'tr/', 'ru/', 'ms/',
+])
+def test_share_link_resolves_before_complete_manifest_read(monkeypatch, prefix):
+    target = BASE.replace('/video/', f'/{prefix}video/')
+    redirect = Mock(status_code=302, headers={'Location': target+'?p=2&share_source=copy'})
     data = {'title':'Collection','videos':3,'pages':[
         {'page':i,'cid':100+i,'duration':i*60,'part':f'Chapter {i}'} for i in range(1,4)]}
     get = Mock(side_effect=[redirect, Mock(json=lambda:{'code':0,'data':data})])
@@ -87,6 +91,8 @@ def test_share_link_resolves_before_complete_manifest_read(monkeypatch):
 
 
 @pytest.mark.parametrize('target', ['http://127.0.0.1/private', 'https://evil.example/video/BV1abc',
+                                  'https://www.bilibili.com/zz/video/BV1abc',
+                                  'https://www.bilibili.com/en/ja/video/BV1abc',
                                   'https://user:secret@www.bilibili.com/video/BV1abc'])
 def test_share_redirect_does_not_request_other_hosts_or_credentials(monkeypatch, target):
     get = Mock(return_value=Mock(status_code=302,headers={'Location':target}))
