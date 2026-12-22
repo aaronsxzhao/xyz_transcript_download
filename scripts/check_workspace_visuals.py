@@ -18,7 +18,6 @@ async def main():
         browser=await p.chromium.launch(**chromium_options())
         try:
             for width in (390,1440):
-                if not browser.is_connected(): browser=await p.chromium.launch(**chromium_options())
                 context=await local_context(browser, viewport={'width':width,'height':844},service_workers='block')
                 await context.add_init_script('''if(location.protocol==='http:'){localStorage.setItem('xyz_remember_me','true');localStorage.setItem('xyz_access_token',TOKEN);localStorage.setItem('xyz_user',JSON.stringify({id:'bench',email:'',authenticated:true}));window.WebSocket=class{static OPEN=1;readyState=1;constructor(){setTimeout(()=>this.onopen?.(),10)}send(){setTimeout(()=>this.onmessage?.({data:JSON.stringify({type:'init',jobs:[{job_id:'attention',episode_title:'Retained failure',status:'failed',progress:0,message:'Needs attention'}],video_tasks:[]})}),10)}close(){}};}'''.replace('TOKEN',json.dumps(token(int(time.time())+3600))))
                 page=await context.new_page(); errors=[]; summary_reads=0; episode_reads=0
@@ -86,8 +85,7 @@ async def main():
                 assert summary_reads==2,summary_reads
                 assert not errors,errors
                 print(json.dumps({'viewport':width,'artwork_loaded':True,'failed_tasks_hidden':True,'distinct_stat_colors':len(set(colors)),'network_failure_recovered':True,'errors':len(errors)}))
-                if launch: await browser.close()
-                else: await context.close()
+                await context.close()
         finally:await browser.close();server.shutdown()
 
 if __name__=='__main__':asyncio.run(main())
