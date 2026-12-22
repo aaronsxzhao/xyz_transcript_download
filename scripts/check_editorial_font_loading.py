@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, continue_local, local_context
 from scripts.check_network_resilience import NetworkPreview, PreviewServer
 from playwright.async_api import async_playwright, TimeoutError as BrowserTimeout
 
@@ -28,7 +29,7 @@ async def check(browser,dist,label,output):
     server=PreviewServer(('127.0.0.1',0),functools.partial(handler,directory=str(dist),bootstrap=True))
     threading.Thread(target=server.serve_forever,daemon=True).start()
     origin=f'http://127.0.0.1:{server.server_port}'
-    context=await browser.new_context(viewport={'width':390,'height':900},service_workers='block')
+    context=await local_context(browser, viewport={'width':390,'height':900},service_workers='block')
     await context.add_init_script("localStorage.setItem('xyz:design','editorial');localStorage.setItem('xyz:color-theme','light')")
     page=await context.new_page();errors=[];page.on('pageerror',lambda e:errors.append(e.name))
     report={'label':label}
@@ -59,7 +60,7 @@ async def check(browser,dist,label,output):
                 await page.screenshot(path=str(output/(label+'-fonts.png')))
             await page.close();state['font_fail']=True
             page=await context.new_page();page.on('pageerror',lambda e:errors.append(e.name))
-            await page.route('**/assets/**',lambda route:route.continue_())  # Disable cache for the HTTP503 case.
+            await page.route('**/assets/**',lambda route:continue_local(route))  # Disable cache for the HTTP503 case.
             async with page.expect_response(lambda r:'/assets/editorial-fonts-' in r.url,timeout=2500) as pending:
                 await page.goto(origin+'/login',wait_until='commit')
             assert (await pending.value).status==503
@@ -76,7 +77,7 @@ async def main():
     parser=argparse.ArgumentParser();parser.add_argument('--baseline-dist',type=Path);parser.add_argument('--browser-path');parser.add_argument('--webkit',action='store_true');parser.add_argument('--output',type=Path);args=parser.parse_args()
     async with async_playwright() as p:
         for name in ['chromium']+(['webkit'] if args.webkit else []):
-            browser=await p.webkit.launch(headless=True) if name=='webkit' else await p.chromium.launch(executable_path=args.browser_path,headless=True,chromium_sandbox=True)
+            browser=await p.webkit.launch(headless=True) if name=='webkit' else await p.chromium.launch(**chromium_options(args.browser_path))
             try:
                 if args.baseline_dist:await check(browser,args.baseline_dist,'before-'+name,args.output)
                 await check(browser,Path(__file__).resolve().parents[1]/'web/dist','after-'+name,args.output)

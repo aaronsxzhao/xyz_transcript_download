@@ -3,6 +3,7 @@ import asyncio, json, os, sys, time
 from pathlib import Path
 from urllib.parse import urlparse
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, local_context
 from scripts.check_library_browser import serve
 from scripts.check_page_loading import token
 from scripts.check_appearance import choose
@@ -12,10 +13,10 @@ async def main():
  server=serve(Path('web/dist').resolve())
  try:
   async with async_playwright() as p:
-   browser=await p.chromium.launch(executable_path='/usr/bin/chromium',args=['--no-sandbox'])
+   browser=await p.chromium.launch(**chromium_options())
    for width in [390,820,1440]:
     for reduced in [False,True]:
-     context=await browser.new_context(viewport={'width':width,'height':960},reduced_motion='reduce' if reduced else 'no-preference',service_workers='block')
+     context=await local_context(browser, viewport={'width':width,'height':960},reduced_motion='reduce' if reduced else 'no-preference',service_workers='block')
      task=dict(id='motion',title='Progress motion review',status='transcribing',progress=22,updated_at='2026-10-31T15:00:00Z',platform='youtube')
      init={'type':'init','jobs':[],'video_tasks':[task]}
      await context.add_init_script("""localStorage.setItem('xyz_remember_me','true');localStorage.setItem('xyz_access_token',TOKEN);localStorage.setItem('xyz_user',JSON.stringify({id:'bench',authenticated:true}));window.WebSocket=class{static OPEN=1;readyState=1;constructor(){window.__socket=this;setTimeout(()=>this.onopen?.(),10)}send(){setTimeout(()=>this.onmessage?.({data:JSON.stringify(INIT)}),10)}close(){}};""".replace('TOKEN',json.dumps(token(int(time.time())+3600))).replace('INIT',json.dumps(init)))

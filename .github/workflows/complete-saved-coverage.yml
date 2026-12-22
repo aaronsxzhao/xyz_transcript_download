@@ -1,10 +1,13 @@
 name: Complete authorized saved coverage reviews
 
 on:
-  push:
-    branches: [main]
-    paths: ['.github/maintenance/saved-coverage-request.json']
   workflow_dispatch:
+    inputs:
+      confirm_authorized:
+        description: I have explicit authorization for this saved coverage request and model charges
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
@@ -15,6 +18,7 @@ concurrency:
 
 jobs:
   review:
+    if: github.ref == 'refs/heads/main' && inputs.confirm_authorized == true
     runs-on: ubuntu-latest
     timeout-minutes: 50
     env:

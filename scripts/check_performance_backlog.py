@@ -3,16 +3,17 @@ import argparse,asyncio,json,time,sys
 from pathlib import Path
 from urllib.parse import urlparse,parse_qs
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, local_context
 from scripts.check_library_browser import serve
 from scripts.check_page_loading import token
 from playwright.async_api import async_playwright
 
 async def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--browser-path');parser.add_argument('--browser-args',type=Path);args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--browser-path');args=parser.parse_args()
     server=serve(Path(__file__).resolve().parents[1]/'web/dist')
     async with async_playwright() as p:
-        browser=await p.chromium.launch(executable_path=args.browser_path,args=json.loads(args.browser_args.read_text()) if args.browser_args else ['--no-sandbox'])
-        context=await browser.new_context(viewport={'width':1440,'height':960},service_workers='block')
+        browser=await p.chromium.launch(**chromium_options(args.browser_path))
+        context=await local_context(browser, viewport={'width':1440,'height':960},service_workers='block')
         await context.add_init_script("if(location.protocol==='http:'){localStorage.setItem('xyz_remember_me','true');localStorage.setItem('xyz_access_token',"+json.dumps(token(int(time.time())+3600))+");localStorage.setItem('xyz_user',JSON.stringify({id:'bench',email:'bench@example.com',authenticated:true}));window.WebSocket=class{static OPEN=1;readyState=0;send(){}close(){}};}")
         page=await context.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
         channel_requests=[];fail_accounts=True;delay_channel=0

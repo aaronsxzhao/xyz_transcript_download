@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, local_context
 from scripts.check_library_browser import serve, fixtures
 from scripts.check_page_loading import token
 from playwright.async_api import async_playwright
@@ -27,7 +28,7 @@ READER_CONTRAST = r'''() => {
                 }'''
 
 async def context_for(browser, width, authenticated=True, touch=False):
-    context = await browser.new_context(viewport={'width': width, 'height': 900}, service_workers='block', has_touch=touch)
+    context = await local_context(browser, viewport={'width': width, 'height': 900}, service_workers='block', has_touch=touch)
     if authenticated:
         await context.add_init_script("""
           if (window === window.top) {
@@ -258,7 +259,7 @@ async def main():
     server = serve(Path(__file__).resolve().parents[1] / 'web/dist')
     try:
         async with async_playwright() as p:
-            browser = await p.webkit.launch() if args.webkit else await p.chromium.launch(executable_path=args.browser_path, args=['--no-sandbox'])
+            browser = await p.webkit.launch() if args.webkit else await p.chromium.launch(**chromium_options(args.browser_path))
             try:
                 for width in args.widths:
                     await check(browser, f'http://127.0.0.1:{server.server_port}', width)

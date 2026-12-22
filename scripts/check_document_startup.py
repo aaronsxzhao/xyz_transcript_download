@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, continue_local, local_context
 from scripts.check_page_boundaries import DataPreview
 from scripts.check_network_resilience import PreviewServer
 from scripts.check_page_loading import token
@@ -44,14 +45,14 @@ async def check(browser, dist, label, output=None):
     server=PreviewServer(('127.0.0.1',0),functools.partial(handler,directory=str(dist),bootstrap=True))
     threading.Thread(target=server.serve_forever,daemon=True).start()
     origin=f'http://127.0.0.1:{server.server_port}'
-    context=await browser.new_context(viewport={'width':1440,'height':1000}, service_workers='block')
+    context=await local_context(browser, viewport={'width':1440,'height':1000}, service_workers='block')
     await context.add_init_script("if(location.protocol==='http:'){localStorage.setItem('xyz_access_token',"+json.dumps(token(int(time.time())+3600))+");localStorage.setItem('xyz_user',JSON.stringify({id:'bench',email:'bench@example.com',authenticated:true}));window.WebSocket=class{static OPEN=1;readyState=0;send(){}close(){}}}")
     denied=[]
     async def assets(route):
         path=urlparse(route.request.url).path
         if path.endswith(('.js','.css')):
             denied.append(path);return await route.fulfill(status=503,body='Synthetic blocked file',content_type='application/javascript' if path.endswith('.js') else 'text/css')
-        await route.continue_()
+        await continue_local(route)
     await context.route('**/assets/**',assets)
     results={'label':label}
     if output:output.mkdir(parents=True,exist_ok=True)
@@ -96,7 +97,7 @@ async def check(browser, dist, label, output=None):
                 async def hold_typography(route):
                     requested.set()
                     await release.wait()
-                    await route.continue_()
+                    await continue_local(route)
 
                 await page.route('**/assets/reader-typography-*.css', hold_typography)
                 try:
@@ -129,7 +130,7 @@ async def check(browser, dist, label, output=None):
             page=await context.new_page();recovery=[]
             async def allow_recovery(route):
                 recovery.append(route.request)
-                await route.continue_()
+                await continue_local(route)
             await page.route('**/assets/startup-program-*.js',allow_recovery)
             await context.add_cookies([{'name':'startup-private','value':'fixture','url':origin}])
             started=time.monotonic()
@@ -173,7 +174,7 @@ async def check(browser, dist, label, output=None):
             # If the inline tail wins after recovery starts, cancel that transfer.
             state['tail_release'].clear();state['asset_delay']=30
             page=await context.new_page()
-            await page.route('**/assets/startup-program-*.js',lambda route:route.continue_())
+            await page.route('**/assets/startup-program-*.js',lambda route:continue_local(route))
             async with page.expect_request(lambda r:'startup-program-' in r.url,timeout=15000):
                 await page.goto(origin+'/settings?tail=1',wait_until='commit')
             async with page.expect_event('requestfailed',predicate=lambda r:'startup-program-' in r.url,timeout=2500):
@@ -211,7 +212,7 @@ async def check_skin(browser, dist, label, output=None):
     handler=type('SkinHandler',(StreamingPreview,),{'state':state})
     server=PreviewServer(('127.0.0.1',0),functools.partial(handler,directory=str(dist),bootstrap=True))
     threading.Thread(target=server.serve_forever,daemon=True).start()
-    context=await browser.new_context(viewport={'width':390,'height':900},service_workers='block')
+    context=await local_context(browser, viewport={'width':390,'height':900},service_workers='block')
     await context.add_init_script("localStorage.setItem('xyz:design','editorial');localStorage.setItem('xyz:color-theme','light');localStorage.setItem('xyz_access_token',"+json.dumps(token(int(time.time())+3600))+");localStorage.setItem('xyz_user',JSON.stringify({id:'bench',email:'bench@example.com',authenticated:true}));window.WebSocket=class{static OPEN=1;readyState=0;send(){}close(){}}")
     try:
         page=await context.new_page();started=time.monotonic()
@@ -235,12 +236,12 @@ async def check_skin(browser, dist, label, output=None):
 
 
 async def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--baseline-dist',type=Path);parser.add_argument('--browser-path');parser.add_argument('--browser-args',type=Path);parser.add_argument('--webkit',action='store_true');parser.add_argument('--output',type=Path);args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--baseline-dist',type=Path);parser.add_argument('--browser-path');parser.add_argument('--webkit',action='store_true');parser.add_argument('--output',type=Path);args=parser.parse_args()
     current=Path(__file__).resolve().parents[1]/'web/dist'
     async with async_playwright() as p:
         for label,dist in [('before',args.baseline_dist),('after',current)]:
             if not dist:continue
-            browser=await p.chromium.launch(executable_path=args.browser_path,headless=True,args=json.loads(args.browser_args.read_text()) if args.browser_args else ['--no-sandbox'])
+            browser=await p.chromium.launch(**chromium_options(args.browser_path))
             await check(browser,dist,label,args.output);await check_skin(browser,dist,label,args.output);await browser.close()
         if args.webkit:
             browser=await p.webkit.launch(headless=True);await check(browser,current,'after-webkit',args.output);await check_skin(browser,current,'after-webkit',args.output);await browser.close()

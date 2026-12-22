@@ -2,6 +2,7 @@ import asyncio,json,time,sys,argparse
 from pathlib import Path
 from urllib.parse import urlparse
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, local_context
 from scripts.check_library_browser import fixtures,serve
 from scripts.check_page_loading import token
 from playwright.async_api import async_playwright
@@ -9,17 +10,17 @@ parser=argparse.ArgumentParser(description='Synthetic reader theme and interacti
 parser.add_argument('--dist',default='web/dist')
 parser.add_argument('--output',default='/tmp/reader-theme-check')
 parser.add_argument('--browser-path',default=None)
-parser.add_argument('--browser-args',type=Path)
+
 args=parser.parse_args()
 async def main():
  server=serve(Path(args.dist).resolve());origin=f'http://127.0.0.1:{server.server_port}'
  out=Path(args.output);out.mkdir(exist_ok=True)
  results=[]
  async with async_playwright() as p:
-  browser=await p.chromium.launch(executable_path=args.browser_path,args=json.loads(args.browser_args.read_text()) if args.browser_args else ['--no-sandbox'])
+  browser=await p.chromium.launch(**chromium_options(args.browser_path))
   for design,theme in [('editorial','light'),('editorial','dark'),('classic','light'),('classic','dark')]:
    for width in [390,1280]:
-    ctx=await browser.new_context(viewport={'width':width,'height':844},service_workers='block')
+    ctx=await local_context(browser, viewport={'width':width,'height':844},service_workers='block')
     await ctx.add_init_script("localStorage.setItem('xyz_remember_me','true');localStorage.setItem('xyz_access_token',"+json.dumps(token(int(time.time())+3600))+");localStorage.setItem('xyz_user',JSON.stringify({id:'bench',authenticated:true}));localStorage.setItem('xyz:design',"+json.dumps(design)+");localStorage.setItem('xyz:color-theme',"+json.dumps(theme)+");window.WebSocket=class{static OPEN=1;readyState=0;send(){}close(){}};")
     page=await ctx.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
     task,summary=fixtures();task['transcript']['segments']=task['transcript']['segments'][:80];task['markdown']='# Learning and memory\n\n## Practice\n\nLearning improves through regular deliberate practice.\n\n## Rest\n\nSleep supports memory.'

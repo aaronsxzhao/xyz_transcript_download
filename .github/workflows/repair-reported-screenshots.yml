@@ -1,18 +1,20 @@
 name: Restore reported screenshots
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'scripts/repair_reported_screenshots.py'
-      - '.github/workflows/repair-reported-screenshots.yml'
   workflow_dispatch:
+    inputs:
+      confirm_authorized:
+        description: I have explicit authorization for this production repair and its scope
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   restore:
+    if: github.ref == 'refs/heads/main' && inputs.confirm_authorized == true
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:

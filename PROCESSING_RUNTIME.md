@@ -64,6 +64,8 @@ Rejected options are reported, never silently omitted or rerouted.
 
 ## Validation and rollback
 
+Follow the [current release and rollback procedure](docs/release.md).
+
 All queue/checkpoint/control tables have RLS enabled and browser/public privileges
 revoked. RPC smoke tests run in rolled-back transactions; CI prints no source or
 credentials. The leased-write source migration is idempotent; production applied

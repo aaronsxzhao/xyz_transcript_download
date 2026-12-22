@@ -6,13 +6,11 @@ on:
         description: Read only the two authorized failed test-job receipts
         type: boolean
         default: false
-  push:
-    branches: [main, feat/durable-processing-model-options-20261026]
-    paths: ['scripts/inspect_processing_runtime.py', '.github/workflows/inspect-processing-runtime.yml']
 permissions:
   contents: read
 jobs:
   inspect:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     env:

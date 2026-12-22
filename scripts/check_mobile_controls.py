@@ -3,6 +3,7 @@ import sys,asyncio,json,time,argparse,io,zipfile
 from pathlib import Path
 from urllib.parse import urlparse,parse_qs
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, local_context
 from scripts.check_library_browser import serve,fixtures
 from scripts.check_page_loading import token
 from scripts.check_appearance import READER_CONTRAST
@@ -31,7 +32,7 @@ async def main():
  archive_bytes=archive_stream.getvalue()
  settings={'whisper_mode':'api','whisper_model':'whisper-large-v3','llm_provider':'groq','llm_model':'openai/gpt-oss-120b','check_interval':3600,'groq_available':True}
  async with async_playwright() as p:
-  browser=await p.webkit.launch() if args.webkit else await p.chromium.launch(executable_path=args.browser_path,args=['--no-sandbox'])
+  browser=await p.webkit.launch() if args.webkit else await p.chromium.launch(**chromium_options(args.browser_path))
   for width in args.widths:
    settings.update(notion_key_saved=False,llm_model='openai/gpt-oss-120b',llm_provider='groq',whisper_model='whisper-large-v3',llm_key_saved=False,whisper_key_saved=False,llm_base_url='',whisper_base_url='')
    holds={'read':None,'save':None,'test':None,'notion':None}
@@ -44,7 +45,7 @@ async def main():
    long_caption='Synthetic chart explanation · '+('LongUnbrokenCaption'*80)
    screenshot_markdown='# Screenshot review\n\n![Missing chart](/data/screenshots/fixture-missing.jpg)\n\n!['+long_caption+'](https://images.example.test/landscape.svg)\n\n![Portrait chart](https://images.example.test/portrait.svg)'
    maintenance={'empty':False,'bundle_requests':0}
-   context=await browser.new_context(viewport={'width':width,'height':844},is_mobile=width<768,has_touch=width<768,service_workers='block')
+   context=await local_context(browser, viewport={'width':width,'height':844},is_mobile=width<768,has_touch=width<768,service_workers='block')
    await context.add_init_script("if(window.top===window){localStorage.setItem('xyz_access_token',"+json.dumps(token(int(time.time())+7200))+");localStorage.setItem('xyz_user',JSON.stringify({id:'bench',email:'bench@example.com',authenticated:true}));window.WebSocket=class{static OPEN=1;readyState=1;constructor(){setTimeout(()=>this.onopen?.(),1)}send(){setTimeout(()=>this.onmessage?.({data:JSON.stringify({type:'init',jobs:[{job_id:'fixture-job',episode_title:'A long podcast title / 一期较长的播客标题',status:'failed',created_at:1700000000,progress:0,message:'Connection needs attention'}],video_tasks:[]})}),1)}close(){}}}")
    await context.add_init_script("if(window.top===window){localStorage.setItem('xyz:design',"+json.dumps(args.design)+");localStorage.setItem('xyz:color-theme',"+json.dumps(args.theme)+");}")
    page=await context.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)))

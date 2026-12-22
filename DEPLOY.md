@@ -1,4 +1,8 @@
-# Deploy to Cloud (Free Hosting)
+# Alternative hosting and initial setup
+
+**For the existing website use the [release and rollback guide](docs/release.md).**
+The VM, hosting and provisioning examples below describe separate installations.
+Do not run them to update or roll back the managed Oracle container.
 
 This guide will help you deploy the app so you can access it from your iPhone anywhere.
 

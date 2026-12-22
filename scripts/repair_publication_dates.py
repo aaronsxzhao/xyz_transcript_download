@@ -58,7 +58,8 @@ def source_date(task):
 
 def repair(client, fetch_date=source_date):
     report = {'operation': 'publication_dates', 'examined': 0, 'repaired': 0,
-              'unavailable': 0, 'failed': 0, 'verified': 0}
+              'unavailable': 0, 'failed': 0, 'verified': 0, 'conflicts': 0,
+              'source_errors': 0, 'write_errors': 0, 'verification_errors': 0}
     # Snapshot identifiers before mutation so filling dates cannot shift offsets.
     tasks, offset = [], 0
     while True:
@@ -75,27 +76,45 @@ def repair(client, fetch_date=source_date):
         if not task.get('user_id'):
             report['unavailable'] += 1
             continue
+        stage = 'source_errors'
         try:
             stamp = fetch_date(task)
             from publication_dates import publication_date
             if not stamp or publication_date({'upload_date': stamp}) != stamp:
                 report['unavailable'] += 1
                 continue
+            stage = 'write_errors'
             query = (client.table('video_tasks').update({'published_at': stamp})
                      .eq('id', task['id']).eq('user_id', task['user_id']))
             # Compare-and-set preserves a date recovered by a concurrent worker.
             query = query.is_('published_at', 'null') if task['published_at'] is None else query.eq('published_at', '')
             changed = query.execute().data or []
-            if changed:
-                report['repaired'] += 1
-                verified = (client.table('video_tasks').select('published_at')
-                            .eq('id', task['id']).eq('user_id', task['user_id']).limit(1).execute().data)
-                if not verified or verified[0]['published_at'] != stamp:
-                    raise RuntimeError('Publication date verification failed')
-                report['verified'] += 1
+            if not changed:
+                report['conflicts'] += 1
+                continue
+            stage = 'verification_errors'
+            report['repaired'] += 1
+            verified = (client.table('video_tasks').select('published_at')
+                        .eq('id', task['id']).eq('user_id', task['user_id']).limit(1).execute().data)
+            if not verified or verified[0]['published_at'] != stamp:
+                raise RuntimeError('Publication date verification failed')
+            report['verified'] += 1
         except Exception:
+            report[stage] += 1
             report['failed'] += 1
     return report
+
+
+def outcome(report):
+    if report['failed'] or report['verified'] != report['repaired']:
+        return 'partial' if report['verified'] else 'failed'
+    if not report['examined']:
+        return 'no_eligible'
+    if report['verified'] == report['examined']:
+        return 'complete'
+    if report['verified']:
+        return 'partial'
+    return 'unavailable' if report['unavailable'] else 'conflict'
 
 
 def child():
@@ -103,8 +122,9 @@ def child():
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         from api.supabase_client import get_supabase_admin_client
         report = repair(get_supabase_admin_client())
+    report['outcome'] = outcome(report)
     print(json.dumps(report), flush=True)
-    return int(report['repaired'] != report['verified'])
+    return int(report['outcome'] not in {'complete', 'no_eligible'})
 
 
 if __name__ == '__main__':

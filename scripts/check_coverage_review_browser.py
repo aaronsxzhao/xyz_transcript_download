@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options
 from scripts.check_appearance import context_for, choose
 from scripts.check_library_browser import serve, fixtures
 from summary_errors import _EN_NOTICES
@@ -16,7 +17,7 @@ async def main():
     server=serve(Path('web/dist').resolve())
     try:
         async with async_playwright() as p:
-            browser=await p.chromium.launch(executable_path='/usr/bin/chromium',args=['--no-sandbox'])
+            browser=await p.chromium.launch(**chromium_options())
             for design,theme in [('classic','dark'),('classic','light'),('editorial','light'),('editorial','dark')]:
                 for width in [390,820,1440]:
                     task,_=fixtures()

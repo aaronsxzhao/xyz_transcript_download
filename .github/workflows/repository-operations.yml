@@ -34,6 +34,7 @@ jobs:
       due: ${{ steps.check.outputs.due }}
       gap: ${{ steps.check.outputs.gap }}
       expiry: ${{ steps.check.outputs.expiry }}
+      elapsed: ${{ steps.check.outputs.elapsed }}
     steps:
       - name: Count actual test starts, excluding skipped checks and dispatches
         id: check
@@ -70,6 +71,7 @@ jobs:
             const gap = last ? now - last >= 65 * minute : previous.length >= 3
             core.setOutput('due', last < slot)
             core.setOutput('gap', gap)
+            core.setOutput('elapsed', last ? Math.floor((now - last) / minute) : -1)
             core.setOutput('expiry', warn)
             core.info('Run due=' + (last < slot) + ', delay alert=' + gap + ', expiry alert=' + warn)
 
@@ -111,6 +113,7 @@ jobs:
           CHECKS_RESULT: ${{ needs.checks.result }}
           DUE: ${{ needs.clock.outputs.due }}
           GAP: ${{ needs.clock.outputs.gap }}
+          ELAPSED: ${{ needs.clock.outputs.elapsed }}
           EXPIRY: ${{ needs.clock.outputs.expiry }}
         with:
           script: |
@@ -141,8 +144,12 @@ jobs:
             async function upsert(incident, expected) {
               const title = '[Operations] ' + incident
               const marker = '<!-- repository-operations-v1 -->'
+              const missed = incident === 'Scheduled checks missed their window'
+              const elapsed = /^\d+$/.test(env.ELAPSED) ? env.ELAPSED + ' minutes since the previous test start'
+                : 'No usable test start found in recent scheduled runs'
               const body = marker + '\n' + (drill ? 'Controlled delivery check. ' : '') +
-                '[Latest run](' + url + ') · ' + new Date().toISOString()
+                '[Latest run](' + url + ') · ' + new Date().toISOString() +
+                (missed ? '\n\n' + elapsed + ' (alert threshold 65 minutes). Check scheduler and runner availability.' : '')
               // GitHub can acknowledge a create before the list endpoint sees it.
               // Read again using a fresh sort before a first POST. Never re-POST
               // when a previous write has already returned an issue number.

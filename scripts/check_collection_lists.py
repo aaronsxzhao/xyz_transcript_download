@@ -3,6 +3,7 @@ import argparse,asyncio,sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
+from scripts.browser_checks import chromium_options
 from scripts.check_appearance import context_for,choose
 from scripts.check_library_browser import serve
 from playwright.async_api import async_playwright
@@ -14,7 +15,7 @@ async def main():
  args=parser.parse_args();out=args.output;out.mkdir(parents=True,exist_ok=True)
  server=serve(ROOT/'web/dist')
  async with async_playwright() as p:
-  browser=await p.webkit.launch() if args.webkit else await p.chromium.launch(executable_path=args.browser_path,args=['--no-sandbox'])
+  browser=await p.webkit.launch() if args.webkit else await p.chromium.launch(**chromium_options(args.browser_path))
   c=await context_for(browser,820)
   title='VeryLongUnbrokenTitleWithoutSpaces'*10
   shows=[dict(pid='show',title=title,author=title,description='Long description '*30,platform='xiaoyuzhou',episode_count=30,summarized_count=10)]

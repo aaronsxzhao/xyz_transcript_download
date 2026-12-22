@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, local_context
 from scripts.check_library_browser import serve, fixtures
 from scripts.check_page_loading import token
 from playwright.async_api import async_playwright
@@ -14,14 +15,11 @@ async def main():
     server=serve(Path('web/dist').resolve()); origin=f'http://127.0.0.1:{server.server_port}'
     _, summary=fixtures()
     async with async_playwright() as p:
-        launch={}
-        if Path('/tmp/chromium').exists():
-            launch={'executable_path':'/tmp/chromium','args':json.loads(Path('/tmp/xyz-chromium-args.json').read_text())}
-        browser=await p.chromium.launch(**launch)
+        browser=await p.chromium.launch(**chromium_options())
         try:
             for width in (390,1440):
-                if not browser.is_connected(): browser=await p.chromium.launch(**launch)
-                context=await browser.new_context(viewport={'width':width,'height':844},service_workers='block')
+                if not browser.is_connected(): browser=await p.chromium.launch(**chromium_options())
+                context=await local_context(browser, viewport={'width':width,'height':844},service_workers='block')
                 await context.add_init_script('''if(location.protocol==='http:'){localStorage.setItem('xyz_remember_me','true');localStorage.setItem('xyz_access_token',TOKEN);localStorage.setItem('xyz_user',JSON.stringify({id:'bench',email:'',authenticated:true}));window.WebSocket=class{static OPEN=1;readyState=1;constructor(){setTimeout(()=>this.onopen?.(),10)}send(){setTimeout(()=>this.onmessage?.({data:JSON.stringify({type:'init',jobs:[{job_id:'attention',episode_title:'Retained failure',status:'failed',progress:0,message:'Needs attention'}],video_tasks:[]})}),10)}close(){}};}'''.replace('TOKEN',json.dumps(token(int(time.time())+3600))))
                 page=await context.new_page(); errors=[]; summary_reads=0; episode_reads=0
                 page.on('pageerror',lambda e:errors.append(str(e)))

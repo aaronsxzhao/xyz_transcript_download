@@ -14,6 +14,7 @@ on:
       - 'scripts/drain_processing.py'
       - 'package.json'
       - 'package-lock.json'
+      - '.github/rollback-revision'
       - '.github/workflows/deploy-oracle.yml'
       - '.github/workflows/retire-obsolete-builds.yml'
   workflow_dispatch:

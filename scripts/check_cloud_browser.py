@@ -6,6 +6,9 @@ import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, inspection_origin
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright, expect
@@ -15,16 +18,18 @@ VIEWPORTS = [(1440, 900), (768, 1024), (390, 844)]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--origin', default='https://aipodcastsummary.online')
-    parser.add_argument('--browser-path', default='/usr/bin/chromium')
+    parser.add_argument('--origin', required=True)
+    parser.add_argument('--allow-remote', action='store_true', help='Requires explicit authorization')
+    parser.add_argument('--browser-path')
     parser.add_argument('--output', type=Path, default=Path('appearance-checks/cloud-browser'))
     parser.add_argument('--authenticated', action='store_true',
                         help='Sign in through UI using optional environment bindings or a no-echo terminal prompt')
     args = parser.parse_args()
-    origin = args.origin.rstrip('/')
+    try:
+        origin = inspection_origin(args.origin, args.allow_remote)
+    except ValueError as error:
+        parser.error(str(error))
     parsed = urlsplit(origin)
-    if parsed.scheme not in ('http', 'https') or parsed.netloc == '' or parsed.username or parsed.query or parsed.fragment or parsed.path:
-        parser.error('--origin must be an HTTP(S) origin without credentials, path or query')
     email, password = os.environ.get('BROWSER_TEST_EMAIL'), os.environ.get('BROWSER_TEST_PASSWORD')
     if args.authenticated and not (email and password):
         if not sys.stdin.isatty():
@@ -47,11 +52,7 @@ def main():
     screenshot_allowed = False
     try:
         with sync_playwright() as playwright:
-            options = dict(executable_path=args.browser_path, headless=True, chromium_sandbox=True,
-                           ignore_default_args=['--disable-client-side-phishing-detection',
-                                                '--disable-ipc-flooding-protection',
-                                                '--unsafely-disable-devtools-self-xss-warnings',
-                                                '--enable-unsafe-swiftshader'])
+            options = chromium_options(args.browser_path)
             proxy = os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy')
             if proxy:
                 options['proxy'] = {'server': proxy}
@@ -63,7 +64,9 @@ def main():
             def guard(route):
                 request = route.request
                 target = urlsplit(request.url)
-                if target.path == '/api/performance' and target.netloc == parsed.netloc:
+                if (target.scheme, target.netloc) != (parsed.scheme, parsed.netloc):
+                    return route.abort()
+                if target.path == '/api/performance':
                     return route.fulfill(status=204)
                 if request.method in ('GET', 'HEAD', 'OPTIONS'):
                     return route.continue_()
@@ -73,6 +76,7 @@ def main():
                 route.abort()
 
             context.route('**/*', guard)
+            context.route_web_socket('**/*', lambda socket: socket.close())
             page = context.new_page()
             page.set_default_timeout(20000)
             if args.authenticated:

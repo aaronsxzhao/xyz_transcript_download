@@ -1,4 +1,9 @@
-# Restore the previous website
+# Historical rollback checkpoints, October 2026
+
+**Archive only.** For the active image and recovery steps use the
+[current release procedure](docs/release.md) and its [shared pin](.github/rollback-revision).
+These notes describe individual releases at the time. No old tag or image below
+is a present-day default or a guarantee of compatibility.
 
 ## Task source context (22 October 2026)
 
@@ -31,7 +36,7 @@ Saved transcripts and existing summaries remain intact.
 
 Use `safety/pre-task-workspace-20261021`, image
 `74c5138d751abb1cf61f186bdd3593223486c365`, in **Roll back website**.
-This is the current automatic deployment fallback. The additive library view
+This was the fallback for that release. The additive library view
 columns work with the preceding application and can remain after rollback.
 Task dismissal preferences are account-scoped and do not delete source notes.
 Backup verification writes only new private archives; existing backups remain.
@@ -40,7 +45,7 @@ Backup verification writes only new private archives; existing backups remain.
 
 Use `safety/pre-publication-dates-20261021`, image
 `addf73895fc3579cb06f7a15d87683e0a140dfa5`, in **Roll back website**.
-This is the current deployment fallback. No schema migration is required.
+This was the fallback for that release. No schema migration is required.
 The background repair fills only previously missing source dates; recovered
 dates can stay after code rollback. Import timestamps and notes are untouched.
 
@@ -48,7 +53,7 @@ dates can stay after code rollback. Import timestamps and notes are untouched.
 
 Use `safety/pre-notification-dismiss-20261021`, image
 `cfb6fae7b560b6d6fcac41d25690d0ae9c87ed6f`, in **Roll back website**.
-This restores the preceding workspace release and is the default fallback for
+This restores the preceding workspace release and was the fallback for
 this notification repair. No database migration is required. Notification
 acknowledgements remain saved after rollback; source content is unaffected.
 
@@ -68,8 +73,7 @@ Browser reading history is optional account-scoped cache and can safely remain.
 
 Use `safety/pre-performance-backlog-20261021`, image
 `c5ead130ad344c7b698170e6ce68e6919899b5c3`, in **Roll back website**.
-The deployment workflow verifies this image exists before shipping and uses it
-as the automatic fallback. This restores the previous visual-language release.
+That release checked this image before shipping. This restores the previous visual-language release.
 
 This release adds only a database index and derived private WebP objects.
 Original notes, transcripts and images are unchanged. The additive index and
@@ -80,7 +84,7 @@ localStorage cache; the new IndexedDB cache is disposable, not a data migration.
 
 Use `safety/pre-visual-language-20261021`, image
 `af4de4b581d1bc682877f0cf49c4a68f1625dfc6`, to restore the design before this release.
-This is the current automatic health-check fallback. No database migration is
+This was the fallback for that release. No database migration is
 needed, and notes, original media and account settings remain intact. Reading
 preferences retain the same keys and work in both versions.
 
@@ -106,14 +110,14 @@ media are unchanged; this checkpoint retains the single-column reader.
 
 Use `safety/pre-single-column-summary-20261020`, image
 `45b83cd76ee204d2f8cc7462d3a2c095e9a82b03`, to restore the previous two-column
-reader. This is the automatic fallback for the single-column release.
+reader. This was the automatic fallback for the single-column release.
 
 ## Reader layout checkpoint (20 October 2026)
 
 The version before semantic fallback formatting and bounded screenshot previews
 is `safety/pre-reader-layout-20261020`, image
 `1275fbc876542df16266ea212084b4db9d8a56f0`. Select that revision in **Roll back
-website** to undo the reader changes. It is the automatic health-check fallback
+website** to undo the reader changes. It was the automatic health-check fallback
 for this release. Notes, original Markdown, screenshots and database schema are
 unchanged. This checkpoint retains document-contained startup.
 
@@ -121,7 +125,7 @@ unchanged. This checkpoint retains document-contained startup.
 
 The preceding release is `safety/pre-document-startup-20261020`, image
 `2bee12fc16f122b536fc56adf36c45ee054b3a84`. Use that revision in **Roll back
-website**. This is also the automatic health-check fallback for this release.
+website**. This was also the automatic health-check fallback for this release.
 It restores separate program downloads without changing notes or uploads.
 Earlier checkpoints below remain available. Public-shell revalidation supports
 both delivery formats and private API/media responses remain network-only.
@@ -131,7 +135,7 @@ both delivery formats and private API/media responses remain network-only.
 The version immediately before the reader/Settings loading repair is
 `safety/pre-page-repair-20261020`, image
 `10ed582f084d2633e7b43e4008f3398c742f33c8`. Use that revision in **Roll back
-website**. Deployment health failures restore it automatically.
+website**. That release used it for automatic recovery.
 
 The public-file worker also revalidates its HTML in the background and prepares
 the entry files before offering **Website update ready → Reload**. This handles
@@ -143,11 +147,7 @@ The pre-improvement source is retained as the Git tag
 `safety/pre-improvements-20261019` (commit `45e995b`). The corresponding live
 application image is `440009e42e7574a45fddca717e5451dd98d2cb15`.
 
-In GitHub → Actions → **Roll back website** → **Run workflow**, keep the default
-revision to restore that image. The workflow reuses the existing built image,
-restarts the website, and verifies its exact revision. No database rows or images
-are deleted. Deployment and rollback share a lock to prevent image-tag races.
-A failed release health check also restores this preserved image automatically. New deployments must be paused while investigating a rollback.
+The deployment workflow used that image for recovery at the time.
 
 Application data and generated media are backed up privately before library
 recovery. **Private backup and media recovery** verifies a download of every

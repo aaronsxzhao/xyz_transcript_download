@@ -14,6 +14,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, continue_local, local_context
 from scripts.check_page_loading import Preview, token
 from playwright.async_api import async_playwright
 
@@ -21,7 +22,7 @@ from playwright.async_api import async_playwright
 async def check(browser, dist, label, output):
     server=ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Preview,directory=str(dist),bootstrap=True))
     threading.Thread(target=server.serve_forever,daemon=True).start()
-    context=await browser.new_context(viewport={'width':390,'height':844}, service_workers='block')
+    context=await local_context(browser, viewport={'width':390,'height':844}, service_workers='block')
     await context.add_init_script('''if(location.protocol==='http:'){
       localStorage.setItem('xyz_remember_me','true');
       localStorage.setItem('xyz_access_token',TOKEN);
@@ -53,9 +54,9 @@ async def check(browser, dist, label, output):
                 failures['count']+=1
                 if failures['mode']=='once':failures['mode']='fast'
                 return await route.fulfill(status=404,body='Replaced app entry',content_type='text/plain')
-            await route.continue_();return
+            await continue_local(route);return
         await asyncio.sleep(6)
-        await route.continue_()
+        await continue_local(route)
     await page.route('**/api/**',api);await page.route('**/assets/**',assets)
     try:
         await page.goto(f'http://127.0.0.1:{server.server_port}/settings',wait_until='commit')
@@ -104,12 +105,12 @@ async def check(browser, dist, label, output):
 
 
 async def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--baseline-dist',type=Path);parser.add_argument('--browser-path');parser.add_argument('--browser-args',type=Path);parser.add_argument('--output',type=Path,default=Path('/tmp/xyz-first-paint'));args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=True)
+    parser=argparse.ArgumentParser();parser.add_argument('--baseline-dist',type=Path);parser.add_argument('--browser-path');parser.add_argument('--output',type=Path,default=Path('/tmp/xyz-first-paint'));args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=True)
     reports=[]
     async with async_playwright() as p:
         for label,dist in [('before',args.baseline_dist),('after',Path(__file__).resolve().parents[1]/'web/dist')]:
             if not dist:continue
-            browser=await p.chromium.launch(executable_path=args.browser_path,headless=True,args=json.loads(args.browser_args.read_text()) if args.browser_args else ['--no-sandbox'])
+            browser=await p.chromium.launch(**chromium_options(args.browser_path))
             reports.append(await check(browser,dist,label,args.output));await browser.close()
     (args.output/'results.json').write_text(json.dumps(reports,indent=2))
 if __name__=='__main__':asyncio.run(main())

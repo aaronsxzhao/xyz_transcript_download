@@ -3,6 +3,7 @@ import sys,json,asyncio,time
 from pathlib import Path
 from urllib.parse import urlparse
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, local_context
 from scripts.check_library_browser import serve
 from scripts.check_page_loading import token
 from playwright.async_api import async_playwright
@@ -22,15 +23,12 @@ tasks=[dict(id='v'+str(i),title=title,status=status,progress=pct,message=msg,pla
 async def main():
  server=serve(Path('web/dist').resolve()); origin=f'http://127.0.0.1:{server.server_port}'
  async with async_playwright() as p:
-  launch={}
-  if Path('/usr/bin/chromium').exists():launch={'executable_path':'/usr/bin/chromium','args':['--no-sandbox']}
-  if Path('/tmp/chromium').exists():launch={'executable_path':'/tmp/chromium','args':json.loads(Path('/tmp/xyz-chromium-args.json').read_text())}
   for width in [1440,390]:
    tasks[3].update(task_dismissed=False,updated_at='2026-10-21T14:59:59Z')
    tasks[0].update(status="saving",progress=98,markdown="",updated_at='2026-10-21T14:59:59Z')
    detail_reads=0
-   browser=await p.chromium.launch(**launch)
-   context=await browser.new_context(viewport={'width':width,'height':960},service_workers='block')
+   browser=await p.chromium.launch(**chromium_options())
+   context=await local_context(browser, viewport={'width':width,'height':960},service_workers='block')
    init={'type':'init','jobs':jobs,'video_tasks':tasks}
    await context.add_init_script("""localStorage.setItem('xyz_remember_me','true');localStorage.setItem('xyz_access_token',TOKEN);localStorage.setItem('xyz_user',JSON.stringify({id:'bench',email:'',authenticated:true}));window.WebSocket=class{static OPEN=1;readyState=1;constructor(){window.__auditSocket=this;setTimeout(()=>this.onopen?.(),10)}send(value){if(JSON.parse(value).type==='auth')setTimeout(()=>this.onmessage?.({data:JSON.stringify(INIT)}),10)}close(){this.readyState=3}};""".replace('TOKEN',json.dumps(token(int(time.time())+3600))).replace('INIT',json.dumps(init)))
    page=await context.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)))

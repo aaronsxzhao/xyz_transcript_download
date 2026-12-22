@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, local_context
 from scripts.check_library_browser import serve
 from scripts.check_page_loading import token
 from scripts.check_mobile_controls import AUDIT
@@ -43,7 +44,7 @@ async def check(browser, origin, width):
                 'url':'https://www.youtube.com/watch?v=abcdefghijk','status':state['phase'],'progress':0,'message':'',
                 'markdown':'','transcript':None,'versions':[],'error':'','thumbnail':'','duration':60,'style':'detailed',
                 'model':'','formats':['summary'],'created_at':'2026-10-27T03:00:00Z','updated_at':'2026-10-27T03:00:01Z'}
-    context=await browser.new_context(viewport={'width':width,'height':900},is_mobile=width<768,has_touch=width<768,service_workers='block')
+    context=await local_context(browser, viewport={'width':width,'height':900},is_mobile=width<768,has_touch=width<768,service_workers='block')
     await context.add_init_script('''
       localStorage.setItem('xyz_remember_me','true');localStorage.setItem('xyz_access_token',TOKEN);
       localStorage.setItem('xyz_user',JSON.stringify({id:'bench',email:'bench@example.com',authenticated:true}));
@@ -164,7 +165,7 @@ async def main():
     server=serve(Path(__file__).resolve().parents[1]/'web/dist')
     try:
         async with async_playwright() as p:
-            browser=await p.webkit.launch() if args.webkit else await p.chromium.launch(executable_path=args.browser_path,args=['--no-sandbox'])
+            browser=await p.webkit.launch() if args.webkit else await p.chromium.launch(**chromium_options(args.browser_path))
             for width in args.widths:await check(browser,f'http://127.0.0.1:{server.server_port}',width)
             from scripts.check_dashboard_processing_layout import check_processing_layout
             for width in sorted(set(args.widths+[1440])):

@@ -8,6 +8,7 @@ on:
       - 'requirements-cloud.txt'
       - 'web/package*.json'
       - 'web/scripts/**'
+      - '.github/rollback-revision'
       - '.github/workflows/deploy-oracle.yml'
       - '.github/workflows/runtime-image.yml'
 

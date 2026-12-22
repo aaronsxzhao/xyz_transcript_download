@@ -2,6 +2,7 @@
 import asyncio, json, sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options
 from scripts.check_appearance import context_for
 from scripts.check_library_browser import serve, fixtures
 from scripts.check_series_browser import note
@@ -12,7 +13,7 @@ async def main():
  results=[]
  try:
   async with async_playwright() as p:
-   browser=await p.webkit.launch() if '--webkit' in sys.argv else await p.chromium.launch(executable_path='/usr/bin/chromium' if Path('/usr/bin/chromium').exists() else None,args=['--no-sandbox'])
+   browser=await p.webkit.launch() if '--webkit' in sys.argv else await p.chromium.launch(**chromium_options())
    for width in [390,820,1440]:
     for design in ['classic','editorial']:
      for theme in ['light','dark']:

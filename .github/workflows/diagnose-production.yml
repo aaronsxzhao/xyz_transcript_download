@@ -1,13 +1,6 @@
 name: Diagnose Production
 
 on:
-  push:
-    branches: [main, fix/queue-reader-interactions-20261026]
-    paths:
-      - '.github/workflows/diagnose-production.yml'
-      - 'scripts/diagnose_deployment.py'
-      - 'scripts/profile_library.py'
-      - 'scripts/profile_live_browser.py'
   workflow_dispatch:
   workflow_run:
     workflows: ['Deploy to Oracle Cloud']
@@ -19,7 +12,7 @@ permissions:
 
 jobs:
   diagnose:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     env:
       CONTAINER_INSTANCE_ID: ocid1.computecontainerinstance.oc1.iad.anuwcljrram2hqqaueqbs2y4opn3tm2jfpmx4a7gdsscygwyjgnac5vrqgta
@@ -45,6 +38,6 @@ jobs:
             "$OCI_CLI_USER" "$OCI_CLI_FINGERPRINT" "$OCI_CLI_TENANCY" "$OCI_CLI_REGION" > ~/.oci/config
       - name: Read deployment diagnostics
         env:
-          # Push diagnostics can precede deployment. Pin only completed releases.
+          # Pin automatic checks to the completed release.
           EXPECTED_REVISION: ${{ github.event.workflow_run.head_sha }}
         run: python -m scripts.diagnose_deployment
