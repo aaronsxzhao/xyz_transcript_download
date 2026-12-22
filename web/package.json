@@ -42,11 +42,11 @@
     "autoprefixer": "^10.4.16",
     "es-module-lexer": "^3.0.4",
     "jsdom": "^26.1.0",
-    "parse5": "7.3.0",
+    "parse5": "8.1.1",
     "postcss": "^8.4.32",
     "tailwindcss": "4.3.3",
     "typescript": "^5.9.3",
-    "vite": "8.3.4",
+    "vite": "8.3.7",
     "vitest": "5.0.5"
   },
   "overrides": {
@@ -58,6 +58,7 @@
     "yaml": "2.9.1",
     "browserslist": "4.29.4",
     "baseline-browser-mapping": "2.11.30",
-    "css-what": "8.1.0"
+    "css-what": "8.1.0",
+    "parse5": "$parse5"
   }
 }
