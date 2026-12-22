@@ -7,9 +7,10 @@ is unchanged. The registry and quota RPC grant access only to the server's servi
 
 The exact route-template allowlist in `api/test_access.py` covers podcast episodes,
 video/article tasks across platforms, library, collections, summaries, transcripts,
-versions, jobs and account status. New routes are denied until reviewed. Cookie values,
-auth sessions, exports/backups, administrative endpoints and production mutations are
-not granted. Tokens are accepted only in Authorization headers, never query strings.
+versions, jobs and account status. New routes are denied until reviewed. Single-summary GET
+requests for HTML and Markdown are included in `content:read`. They expose private
+content for the authorized account only. Cookie values, auth sessions, bulk exports,
+backups, Notion writes, administrative endpoints and production mutations are excluded. Tokens are accepted only in Authorization headers, never query strings.
 
 Scopes:
 

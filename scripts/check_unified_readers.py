@@ -3,6 +3,7 @@ import argparse,asyncio,json,sys,time
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, continue_local, local_context
 from scripts.check_library_browser import fixtures,serve
 from scripts.check_page_loading import token
 from playwright.async_api import async_playwright
@@ -15,7 +16,7 @@ async def check(browser,origin,width,output):
  task['markdown']='# Trading review\n\nA complete market review.\n\n'+ '\n\n'.join(f'## {i+1}. Market structure\n\nConditional argument {i}. '+('Detailed context. '*40)+f'\n\n- Confirm the signal\n- Manage risk\n\n![Chart](/data/screenshots/bench_{i}.jpg)' for i in range(14))
  summary.update(title='Podcast reading / 播客阅读',overview='### 核心结论\n- Conditional conclusions.\n\n### 节目概览\nA complete overview.',key_points=[{'topic':f'Chapter {i}','summary':'#### Explanation\n\nA complete argument with conditions.\n\n'+('Supporting detail. '*15),'original_quote':'Original transcript evidence.','timestamp':'12:00'} for i in range(7)],topics=[f'Chapter {i}' for i in range(7)])
  state={'jobs':[],'updates':True,'fail_version':False,'completed':False}
- context=await browser.new_context(viewport={'width':width,'height':1000},permissions=['clipboard-read','clipboard-write'],service_workers='block')
+ context=await local_context(browser, viewport={'width':width,'height':1000},permissions=['clipboard-read','clipboard-write'],service_workers='block')
  await context.add_init_script('''localStorage.setItem('xyz_remember_me','true');localStorage.setItem('xyz_access_token',TOKEN);localStorage.setItem('xyz_user',JSON.stringify({id:'bench',email:'bench@example.com',authenticated:true}));window.WebSocket=class{static OPEN=1;readyState=1;constructor(){window.fixtureSocket=this;setTimeout(()=>this.onopen?.(),10)}send(v){if(JSON.parse(v).type==='auth')setTimeout(()=>this.onmessage?.({data:JSON.stringify({type:'init',jobs:[],video_tasks:[]})}),5)}close(){this.readyState=3}};window.workerCreates=0;const RealWorker=window.Worker;window.Worker=class extends RealWorker{constructor(...args){super(...args);window.workerCreates++}};'''.replace('TOKEN',json.dumps(token(int(time.time())+7200))))
  page=await context.new_page();errors=[];requests=[]
  page.on('console',lambda message: print('CONSOLE:',message.text[:500],flush=True) if message.type=='error' else None)
@@ -97,7 +98,7 @@ async def check(browser,origin,width,output):
  assert not any('/resummarize' in path for path in requests)
  async def slow_formatter(route):
   await asyncio.sleep(.3)
-  await route.continue_()
+  await continue_local(route)
  await page.route('**/assets/podcastMarkdown-*.js*',slow_formatter)
  await page.get_by_role('button',name='Copy note',exact=True).click()
  await page.get_by_role('button',name='Copied',exact=True).wait_for()
@@ -238,12 +239,12 @@ async def check(browser,origin,width,output):
  await context.close()
 
 async def main():
- parser=argparse.ArgumentParser();parser.add_argument('--browser-path');parser.add_argument('--browser-args',type=Path);parser.add_argument('--widths',nargs='+',type=int,default=[1440,768,390]);parser.add_argument('--output',type=Path,default=Path('/tmp/xyz-unified-readers'));args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=True)
+ parser=argparse.ArgumentParser();parser.add_argument('--browser-path');parser.add_argument('--widths',nargs='+',type=int,default=[1440,768,390]);parser.add_argument('--output',type=Path,default=Path('/tmp/xyz-unified-readers'));args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=True)
  server=serve(Path(__file__).resolve().parents[1]/'web/dist')
  try:
   async with async_playwright() as p:
    for width in args.widths:
-    browser=await p.chromium.launch(executable_path=args.browser_path,args=json.loads(args.browser_args.read_text()) if args.browser_args else ['--no-sandbox'])
+    browser=await p.chromium.launch(**chromium_options(args.browser_path))
     try:await check(browser,f'http://127.0.0.1:{server.server_port}',width,args.output)
     finally:await browser.close()
  finally:server.shutdown()

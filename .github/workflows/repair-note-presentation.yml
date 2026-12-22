@@ -2,11 +2,12 @@ name: Repair reported video language and order
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/repair-note-presentation.yml'
-      - 'scripts/repair_note_presentation.py'
+    inputs:
+      confirm_authorized:
+        description: I have explicit authorization for this production repair and its scope
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
@@ -17,6 +18,7 @@ concurrency:
 
 jobs:
   verify:
+    if: github.ref == 'refs/heads/main' && inputs.confirm_authorized == true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

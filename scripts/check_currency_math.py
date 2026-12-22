@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options
 from playwright.async_api import async_playwright, expect
 from scripts.check_appearance import context_for, choose
 from scripts.check_library_browser import serve, fixtures
@@ -33,8 +34,7 @@ async def main():
     results=[]
     try:
         async with async_playwright() as p:
-            browser=await p.chromium.launch(executable_path=args.browser_path,chromium_sandbox=True,
-                ignore_default_args=['--disable-client-side-phishing-detection','--disable-ipc-flooding-protection','--unsafely-disable-devtools-self-xss-warnings','--enable-unsafe-swiftshader'])
+            browser=await p.chromium.launch(**chromium_options(args.browser_path))
             for width,height in [(1440,900),(768,1024),(390,844)]:
                 for design,theme in [('classic','light'),('classic','dark'),('editorial','light'),('editorial','dark')]:
                     context=await context_for(browser,width)

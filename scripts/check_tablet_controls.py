@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options
 from playwright.async_api import async_playwright
 from scripts.check_appearance import context_for, choose
 from scripts.check_library_browser import fixtures, serve
@@ -112,7 +113,7 @@ async def main():
     server=serve(Path(__file__).resolve().parents[1]/'web/dist')
     try:
         async with async_playwright() as p:
-            browser=await p.webkit.launch() if args.webkit else await p.chromium.launch(executable_path=args.browser_path,args=['--no-sandbox'])
+            browser=await p.webkit.launch() if args.webkit else await p.chromium.launch(**chromium_options(args.browser_path))
             try:
                 for width in args.widths:
                     await check(browser,f'http://127.0.0.1:{server.server_port}',width,args.output)

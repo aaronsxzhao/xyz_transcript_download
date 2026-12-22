@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from scripts.browser_checks import chromium_options, continue_local, local_context
 from api.frontend import frontend_html
 
 
@@ -90,7 +91,7 @@ async def check_release_navigation(context, origin, api, asset, state, asset_fai
 
 
 async def measure(browser, origin, verify, recovery_only=False):
-    context = await browser.new_context(viewport={"width": 390, "height": 844}, service_workers='block')
+    context = await local_context(browser, viewport={"width": 390, "height": 844}, service_workers='block')
     fresh_token = token(int(time.time()) + 3600)
     await context.add_init_script("""
         localStorage.setItem('xyz_remember_me','true');
@@ -172,7 +173,7 @@ async def measure(browser, origin, verify, recovery_only=False):
             asset_failures['count'] += 1
             if asset_failures['mode'] == 'once': asset_failures['mode'] = ''
             return await route.fulfill(status=404, body='Page file replaced', content_type='text/plain')
-        await route.continue_()
+        await continue_local(route)
 
     await page.route('**/api/**', api)
     await page.route('**/assets/**', asset)
@@ -290,10 +291,7 @@ async def main(args):
                 server = ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Preview, directory=str(Path(directory).resolve()), bootstrap=True))
                 threading.Thread(target=server.serve_forever, daemon=True).start()
                 servers.append(server)
-                options = {"headless": True}
-                if args.browser_path: options['executable_path'] = args.browser_path
-                if args.browser_args: options['args'] = json.loads(Path(args.browser_args).read_text())
-                browser = await playwright.chromium.launch(**options)
+                browser = await playwright.chromium.launch(**chromium_options(args.browser_path))
                 result = await measure(browser, f'http://127.0.0.1:{server.server_port}', verify=label == 'after', recovery_only=args.recovery_only)
                 await browser.close()
                 print(json.dumps({label: result}), flush=True)
@@ -306,6 +304,6 @@ if __name__ == '__main__':
     parser.add_argument('--baseline-dist', required=True)
     parser.add_argument('--current-dist', default='web/dist')
     parser.add_argument('--browser-path')
-    parser.add_argument('--browser-args')
+
     parser.add_argument('--recovery-only', action='store_true')
     asyncio.run(main(parser.parse_args()))

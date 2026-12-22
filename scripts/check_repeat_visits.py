@@ -8,6 +8,7 @@ import sys
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options
 from scripts.check_appearance import async_playwright, context_for, serve
 
 
@@ -75,7 +76,7 @@ async def main(args):
     servers = {'before': serve(args.baseline_dist.resolve()), 'after': serve(args.current_dist.resolve())}
     try:
         async with async_playwright() as p:
-            browser = await p.chromium.launch(executable_path=args.browser_path, chromium_sandbox=True)
+            browser = await p.chromium.launch(**chromium_options(args.browser_path))
             for iteration in range(args.runs):
                 for label, server in servers.items():
                     result = await measure(browser, f'http://127.0.0.1:{server.server_port}', args.delay)

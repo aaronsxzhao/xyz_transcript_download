@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, continue_local, local_context
 from scripts.check_library_browser import fixtures, serve
 from scripts.check_page_loading import token
 from playwright.async_api import async_playwright
@@ -46,7 +47,7 @@ async def check(browser, origin, width, blocked, output):
 '''
     summary['key_points'] = [{'topic': f'主题 {i:02}', 'summary': '**重点**：' + ('结合市场背景判断。' * (70 if i == 0 else 3)), 'original_quote': '', 'timestamp': ''} for i in range(15)]
     summary['topics'] = [point['topic'] for point in summary['key_points']]
-    context = await browser.new_context(viewport={'width': width, 'height': 1000}, service_workers='block')
+    context = await local_context(browser, viewport={'width': width, 'height': 1000}, service_workers='block')
     await context.add_init_script('''if(location.protocol==='http:'){
       localStorage.setItem('xyz_access_token',TOKEN);
       localStorage.setItem('xyz_user',JSON.stringify({id:'bench',email:'bench@example.com',authenticated:true}));
@@ -70,7 +71,7 @@ async def check(browser, origin, width, blocked, output):
     await page.route('**/api/**', api)
     await page.route('**/data/screenshots/**', image)
     if blocked:
-        await page.route('**/assets/**', lambda route: route.fulfill(status=503, body='Optional formatter unavailable', content_type='application/javascript') if urlparse(route.request.url).path.endswith('.js') else route.continue_())
+        await page.route('**/assets/**', lambda route: route.fulfill(status=503, body='Optional formatter unavailable', content_type='application/javascript') if urlparse(route.request.url).path.endswith('.js') else continue_local(route))
     try:
         await page.goto(origin + '/videos/bench')
         article = page.locator('article[data-rendering="' + ('plain' if blocked else 'formatted') + '"]')
@@ -120,7 +121,7 @@ async def check(browser, origin, width, blocked, output):
 
 async def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--browser-path'); parser.add_argument('--browser-args', type=Path)
+    parser.add_argument('--browser-path')
     parser.add_argument('--webkit', action='store_true'); parser.add_argument('--output', type=Path, default=Path('/tmp/xyz-reader-layout'))
     args = parser.parse_args(); args.output.mkdir(parents=True, exist_ok=True)
     server = serve(Path(__file__).resolve().parents[1] / 'web/dist')
@@ -128,7 +129,7 @@ async def main():
         async with async_playwright() as p:
             for width in [390, 1440, 2560, 5120]:
                 for blocked in [False, True]:
-                    browser = await p.chromium.launch(executable_path=args.browser_path, headless=True, args=json.loads(args.browser_args.read_text()) if args.browser_args else ['--no-sandbox'])
+                    browser = await p.chromium.launch(**chromium_options(args.browser_path))
                     print(json.dumps(await check(browser, f'http://127.0.0.1:{server.server_port}', width, blocked, args.output)), flush=True)
                     await browser.close()
             if args.webkit:

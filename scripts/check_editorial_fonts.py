@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from scripts.browser_checks import chromium_options
 from playwright.async_api import async_playwright, expect
 from scripts.check_appearance import context_for, choose
 from scripts.check_library_browser import serve, fixtures
@@ -91,7 +92,7 @@ async def main():
     server = serve(ROOT/'web/dist')
     try:
         async with async_playwright() as p:
-            browser = await p.webkit.launch() if args.webkit else await p.chromium.launch(executable_path=args.browser_path, args=['--no-sandbox'])
+            browser = await p.webkit.launch() if args.webkit else await p.chromium.launch(**chromium_options(args.browser_path))
             try:
                 for width in [390,1440]:
                     await check(browser, f'http://127.0.0.1:{server.server_port}', width, args)

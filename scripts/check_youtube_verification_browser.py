@@ -5,6 +5,7 @@ import sys
 import shutil
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options
 from scripts.check_appearance import context_for,choose
 from scripts.check_library_browser import serve
 from playwright.async_api import async_playwright
@@ -18,7 +19,7 @@ async def main():
             # (including Ubuntu AppArmor profiles for installed Chrome).
             executable = next((path for name in ('chromium', 'google-chrome', 'google-chrome-stable')
                                if (path := shutil.which(name))), None)
-            browser=await p.webkit.launch() if '--webkit' in sys.argv else await p.chromium.launch(executable_path=executable,chromium_sandbox=True)
+            browser=await p.webkit.launch() if '--webkit' in sys.argv else await p.chromium.launch(**chromium_options(executable))
             for design,theme,width in [(design,theme,width) for design in ['classic','editorial'] for theme in ['light','dark'] for width in [390,820,1440]]:
                 context=await context_for(browser,width,touch=True)
                 await context.route('**/api/cookies',lambda r:r.fulfill(json={'cookies':[{'platform':'youtube','has_cookie':True}]}))

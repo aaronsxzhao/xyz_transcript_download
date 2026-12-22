@@ -14,6 +14,10 @@ import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, local_context
 from urllib.parse import urlparse
 
 
@@ -51,7 +55,7 @@ def fixtures():
 
 async def measure(browser, origin, check_processing=False):
     task, summary = fixtures()
-    context = await browser.new_context(viewport={"width": 390, "height": 844}, service_workers='block')
+    context = await local_context(browser, viewport={"width": 390, "height": 844}, service_workers='block')
     page = await context.new_page()
     session = await context.new_cdp_session(page)
     await session.send("Emulation.setCPUThrottlingRate", {"rate": 4})
@@ -165,12 +169,9 @@ async def main(args):
     servers = [serve(Path(directory).resolve()) for directory in (args.baseline_dist, args.current_dist)]
     try:
         async with async_playwright() as playwright:
-            options = {"headless": True}
-            if args.browser_path: options["executable_path"] = args.browser_path
-            if args.browser_args: options["args"] = json.loads(Path(args.browser_args).read_text())
             results = {}
             for label, server in zip(("before", "after"), servers):
-                browser = await playwright.chromium.launch(**options)
+                browser = await playwright.chromium.launch(**chromium_options(args.browser_path))
                 results[label] = await measure(browser, f"http://127.0.0.1:{server.server_port}", check_processing=label == "after")
                 await browser.close()
                 print(json.dumps({label: results[label]}), flush=True)
@@ -186,5 +187,5 @@ if __name__ == "__main__":
     parser.add_argument("--baseline-dist", required=True)
     parser.add_argument("--current-dist", default="web/dist")
     parser.add_argument("--browser-path")
-    parser.add_argument("--browser-args")
+
     asyncio.run(main(parser.parse_args()))

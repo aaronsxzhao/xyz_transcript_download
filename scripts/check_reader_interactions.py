@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, local_context
 from scripts.check_library_browser import fixtures, serve
 from scripts.check_page_loading import token
 from playwright.async_api import async_playwright
@@ -21,7 +22,7 @@ async def check(browser, origin, width, output, label):
     task, summary = fixtures()
     task['markdown'] = '# Trading review / 交易复盘\n\nA practical summary with screenshots, a table, and key decisions.\n\n' + '\n\n'.join(
         f'## {i+1}. Review the trend / 趋势分析\n\n- Identify the context before entering.\n- Wait for confirmation and manage risk.\n\n![Chart at {i}:00](/data/screenshots/bench_{i}.jpg)\n\n| Signal | Action |\n| --- | --- |\n| Breakout | Review the follow-through |\n\n' for i in range(8))
-    context = await browser.new_context(viewport={'width':width,'height':960}, has_touch=width<768, permissions=['clipboard-read','clipboard-write'], service_workers='block')
+    context = await local_context(browser, viewport={'width':width,'height':960}, has_touch=width<768, permissions=['clipboard-read','clipboard-write'], service_workers='block')
     await context.add_init_script('''
         if (location.protocol === 'http:' || location.protocol === 'https:') {
         localStorage.setItem('xyz_remember_me','true');
@@ -265,7 +266,7 @@ async def check(browser, origin, width, output, label):
 
 
 async def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--widths',type=int,nargs='+',default=[390,768,1440,1920]);parser.add_argument('--browser-path');parser.add_argument('--browser-args',type=Path);parser.add_argument('--baseline-dist',type=Path);parser.add_argument('--output',type=Path,default=Path('/tmp/xyz-reader-check'));args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--widths',type=int,nargs='+',default=[390,768,1440,1920]);parser.add_argument('--browser-path');parser.add_argument('--baseline-dist',type=Path);parser.add_argument('--output',type=Path,default=Path('/tmp/xyz-reader-check'));args=parser.parse_args()
     args.output.mkdir(parents=True,exist_ok=True)
     reports=[]
     async with async_playwright() as p:
@@ -274,7 +275,7 @@ async def main():
             server=serve(dist)
             try:
                 for width in args.widths:
-                    browser=await p.chromium.launch(executable_path=args.browser_path,headless=True,args=json.loads(args.browser_args.read_text()) if args.browser_args else ['--no-sandbox'])
+                    browser=await p.chromium.launch(**chromium_options(args.browser_path))
                     report=await check(browser,f'http://127.0.0.1:{server.server_port}',width,args.output,label)
                     reports.append(report);print(json.dumps(report),flush=True)
                     await browser.close()

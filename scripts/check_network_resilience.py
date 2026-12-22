@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, continue_local, local_context
 from scripts.check_page_loading import Preview, token
 from playwright.async_api import async_playwright
 
@@ -58,7 +59,7 @@ async def check(browser, dist, label, rollback_dist=None):
     server=PreviewServer(('127.0.0.1',0),functools.partial(handler,directory=str(dist),bootstrap=True))
     threading.Thread(target=server.serve_forever,daemon=True).start()
     origin=f'http://127.0.0.1:{server.server_port}'
-    context=await browser.new_context(viewport={'width':1440,'height':1000}, service_workers='allow' if label=='after' else 'block')
+    context=await local_context(browser, viewport={'width':1440,'height':1000}, service_workers='allow' if label=='after' else 'block')
     await context.add_init_script("window.workerVersion=()=>new Promise(resolve=>{const channel=new MessageChannel();channel.port1.onmessage=e=>resolve(e.data);navigator.serviceWorker.controller.postMessage({type:'xyz:version'},[channel.port2]);setTimeout(()=>resolve(null),750)})")
     await context.add_init_script("if(location.protocol==='http:'){localStorage.setItem('xyz_remember_me','true');localStorage.setItem('xyz_access_token',"+json.dumps(token(int(time.time())+3600))+");localStorage.setItem('xyz_user',JSON.stringify({id:'bench',email:'bench@example.com',authenticated:true}));window.WebSocket=class{static OPEN=1;readyState=0;send(){}close(){}};}")
     page=await context.new_page();errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
@@ -71,7 +72,7 @@ async def check(browser, dist, label, rollback_dist=None):
         if label=='after':
             async def settings_write(route):
                 if route.request.method == 'POST': await route.fulfill(status=200,content_type='application/json',body='{}')
-                else: await route.continue_()
+                else: await continue_local(route)
             await page.route('**/api/settings',settings_write)
             await page.get_by_label('Summary provider',exact=True).select_option('server')
             await page.get_by_text('Unsaved changes',exact=True).wait_for()
@@ -162,10 +163,10 @@ async def check(browser, dist, label, rollback_dist=None):
 
 
 async def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--baseline-dist',type=Path);parser.add_argument('--browser-path');parser.add_argument('--browser-args',type=Path);args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--baseline-dist',type=Path);parser.add_argument('--browser-path');args=parser.parse_args()
     async with async_playwright() as playwright:
         for label,dist in [('before',args.baseline_dist),('after',Path(__file__).resolve().parents[1]/'web/dist')]:
             if not dist:continue
-            browser=await playwright.chromium.launch(executable_path=args.browser_path,headless=True,args=json.loads(args.browser_args.read_text()) if args.browser_args else ['--no-sandbox'])
+            browser=await playwright.chromium.launch(**chromium_options(args.browser_path))
             await check(browser,dist,label,args.baseline_dist if label=='after' else None);await browser.close()
 if __name__=='__main__':asyncio.run(main())

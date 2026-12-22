@@ -4,6 +4,7 @@ import json
 import re
 import time
 from urllib.parse import urlparse
+from scripts.browser_checks import chromium_options
 
 ORIGIN = 'https://aipodcastsummary.online'
 
@@ -12,7 +13,7 @@ async def profile_browser(owner: str, token: str, local_video: str | None = None
     from playwright.async_api import async_playwright
     reports = []
     async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch()
+        browser = await playwright.chromium.launch(**chromium_options())
         context = await browser.new_context(viewport={'width': 390, 'height': 844}, service_workers='block')
         # This five-minute diagnostic token exists only in the disposable browser
         # context. Do not save its storage state, screenshots, traces, or HARs.

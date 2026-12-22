@@ -196,16 +196,15 @@ Markdown downloads preserve source formatting and use absolute screenshot links.
 Signed media URLs retain their original expiry; the `.md` file does not embed images
 or extend access indefinitely.
 
-Summary delivery prioritizes an available result. Editorial coverage checks run
-once per source chunk; a failed check returns the generated draft with a visible
-notice. Failed chunks retain clearly labelled original transcript sections, and
-an outline merge failure preserves the generated sections. Unmatched quotations
-are left empty rather than presented as verified original speech. Cancellation
-still stops processing, and a request that generated no usable content still
-reports failure. Notices remain in saved/exported reading content.
+Video and podcast summaries default to one full-transcript draft. Choose
+segmented generation explicitly in Settings. Review and repair can require
+additional calls. New notes must pass source grounding and the 90% material
+coverage gate. If verification fails, retry can reuse saved work and the
+previous result remains available. See [reading generation](docs/reading-generation.md)
+for acceptance, Takeaways and recovery details.
 
-Groq token and request limits depend on your plan. Long recordings are split to
-fit the model's context window while preserving the full summary prompts.
+Groq token and request limits depend on your plan. If the full source exceeds
+the model context, select a compatible model or choose segmented generation.
 Groq summary models use
 transcripts; optional video frame analysis needs a vision-capable provider.
 
@@ -227,18 +226,10 @@ For YouTube, Bilibili, and Douyin, you can set login cookies in the Settings pag
 
 ### Oracle Cloud (ARM Container Instance)
 
-The project includes a GitHub Actions workflow (`.github/workflows/deploy-oracle.yml`) that:
-1. Builds an ARM64 Docker image
-2. Pushes to Oracle Container Registry (OCIR)
-3. Restarts the container instance
-4. Verifies health
-
-Deploys are triggered automatically on push to `main` when build-relevant files change (Python, frontend, Dockerfile, dependencies). Use `workflow_dispatch` for manual deploys.
-
-Deployment succeeds only when the public health endpoint reports the exact
-commit built into the image. A failed restart, unhealthy API, or old image causes
-the workflow to fail. Merge release pull requests after both backend and frontend
-checks pass.
+Use the [release and rollback guide](docs/release.md) for this deployment.
+GitHub Actions builds the ARM image on release-relevant changes to `main` and
+checks the exact running revision and health. Maintenance requires separate
+authorization.
 
 ### Supabase Setup (Multi-User Storage)
 

@@ -3,6 +3,7 @@ import argparse, asyncio, json, sys, time
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, local_context
 from scripts.check_library_browser import fixtures, serve
 from scripts.check_page_loading import token
 from playwright.async_api import async_playwright
@@ -13,7 +14,7 @@ async def check(browser,origin,width,design,theme,output,kinds):
     tasks=[{**base,'id':f'v{i}','title':f'Controlled video {i:02}', 'channel':'Controlled channel','platform':'youtube','thumbnail':'','created_at':f'2026-11-14T00:00:{59-i:02}Z'} for i in range(55)]
     episodes=[{'eid':f'e{i}','pid':'show','title':f'Controlled episode {i:02}','duration':1800,'pub_date':'2026-11-14','has_summary':True,'has_transcript':True,'key_points_count':2} for i in range(55)]
     podcast={'pid':'show','title':'Controlled podcast','platform':'apple','episode_count':55,'summarized_count':55,'cover_url':'','description':'Controlled list'}
-    context=await browser.new_context(viewport={'width':width,'height':900},service_workers='block')
+    context=await local_context(browser, viewport={'width':width,'height':900},service_workers='block')
     await context.add_init_script('''localStorage.setItem('xyz_remember_me','true');localStorage.setItem('xyz_access_token',TOKEN);localStorage.setItem('xyz_user',JSON.stringify({id:'bench',email:'bench@example.com',authenticated:true}));localStorage.setItem('xyz:design',DESIGN);localStorage.setItem('xyz:color-theme',THEME);window.WebSocket=class{static OPEN=1;readyState=1;send(){}close(){}}'''.replace('TOKEN',json.dumps(token(int(time.time())+7200))).replace('DESIGN',json.dumps(design)).replace('THEME',json.dumps(theme)))
     errors=[];writes=[]
     async def api(route):
@@ -98,7 +99,7 @@ async def main():
     server=serve(Path(a.dist).resolve())
     try:
         async with async_playwright() as pw:
-            browser=await pw.webkit.launch() if a.webkit else await pw.chromium.launch(executable_path=a.browser_path,chromium_sandbox=True)
+            browser=await pw.webkit.launch() if a.webkit else await pw.chromium.launch(**chromium_options(a.browser_path))
             try:
                 for width in a.widths:
                     for design in a.designs:

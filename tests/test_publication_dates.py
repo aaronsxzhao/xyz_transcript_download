@@ -113,3 +113,54 @@ def test_date_repair_does_not_call_a_player_when_watch_page_provides_date():
         cookies.return_value.get_cookie.return_value = ''
         assert source_date({'platform': 'youtube', 'url': 'https://www.youtube.com/watch?v=test', 'user_id': 'owner'}) == '2024-10-25'
         extractor.assert_not_called()
+
+
+@pytest.mark.parametrize('case,expected,code', [
+    ('empty', 'no_eligible', 0), ('success', 'complete', 0),
+    ('source_errors', 'failed', 1), ('write_errors', 'failed', 1),
+    ('verification_errors', 'failed', 1), ('partial', 'partial', 1),
+    ('unavailable', 'unavailable', 1), ('conflict', 'conflict', 1),
+])
+def test_date_repair_exits_with_verified_outcome(case, expected, code, capsys):
+    import json
+    from scripts import repair_publication_dates as dates
+    task = dict(id='private-id', user_id='owner', published_at=None, platform='youtube')
+    client = Mock()
+    table = client.table.return_value
+    rows = [] if case == 'empty' else [task] * (2 if case == 'partial' else 1)
+    tasks = table.select.return_value.in_.return_value.or_.return_value.order.return_value
+    tasks.range.return_value.execute.return_value.data = rows
+    write = table.update.return_value.eq.return_value.eq.return_value.is_.return_value.execute
+    write.return_value.data = [] if case == 'conflict' else [task]
+    if case == 'write_errors':
+        write.side_effect = RuntimeError('private-id')
+    read = table.select.return_value.eq.return_value.eq.return_value.limit.return_value
+    read.execute.return_value.data = [] if case == 'verification_errors' else [{'published_at': '2024-10-25'}]
+    fetch = Mock(side_effect={'source_errors': [ValueError('private-id')],
+                              'partial': ['2024-10-25', ValueError('private-id')],
+                              'unavailable': ['']}.get(case, ['2024-10-25']))
+    report = dates.repair(client, fetch)
+    if case.endswith('_errors'):
+        assert report[case] == report['failed'] == 1
+    if case == 'partial':
+        assert report['verified'] == report['failed'] == 1
+    with patch('api.supabase_client.get_supabase_admin_client'), patch.object(dates, 'repair', return_value=report), \
+         patch.object(dates.logging, 'disable'):
+        assert dates.child() == code
+    output = capsys.readouterr().out
+    assert 'private-id' not in output
+    assert json.loads(output)['outcome'] == expected
+
+
+def test_private_maintenance_wrapper_keeps_only_known_date_fields(monkeypatch, capsys):
+    import json
+    from scripts import admin_runtime
+    monkeypatch.setenv('CONTAINER_INSTANCE_ID', 'fixture')
+    row = {'operation': 'publication_dates', 'source_errors': 35, 'outcome': 'failed'}
+    raw = 'private log\n' + json.dumps({**row, 'private-id': 1, 'message': 'private details'})
+    child = SimpleNamespace(stdout=raw, returncode=1)
+    bindings = {'SUPABASE_URL': 'https://fixture.test', 'SUPABASE_SERVICE_KEY': 'synthetic'}
+    with patch.object(admin_runtime, 'oci_json', side_effect=[['app'], bindings]), \
+         patch.object(admin_runtime.subprocess, 'run', return_value=child):
+        assert admin_runtime.run_private_child('fixture.py') == 1
+    assert json.loads(capsys.readouterr().out) == row

@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       revision:
-        description: Previously deployed commit (default is the saved pre-improvement version)
-        default: '13d59a013758a5b52f76f4d4537787216db16ab4'
-        required: true
+        description: Authorized healthy 40-character revision (blank uses .github/rollback-revision)
+        type: string
+        required: false
 env:
   CONTAINER_INSTANCE_ID: ocid1.computecontainerinstance.oc1.iad.anuwcljrram2hqqaueqbs2y4opn3tm2jfpmx4a7gdsscygwyjgnac5vrqgta
 concurrency:
@@ -16,6 +16,7 @@ permissions:
 
 jobs:
   rollback:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,9 +30,10 @@ jobs:
         env:
           ROLLBACK_REVISION: ${{ inputs.revision }}
         run: |
+          if [[ -z "$ROLLBACK_REVISION" ]]; then ROLLBACK_REVISION=$(cat .github/rollback-revision); fi
           [[ "$ROLLBACK_REVISION" =~ ^[a-f0-9]{40}$ ]] || exit 1
           docker buildx imagetools inspect "iad.ocir.io/ide2oawxnq9y/podcast-tool:$ROLLBACK_REVISION"
-          docker buildx imagetools create -t iad.ocir.io/ide2oawxnq9y/podcast-tool:latest "iad.ocir.io/ide2oawxnq9y/podcast-tool:$ROLLBACK_REVISION"
+          echo "EXPECTED_REVISION=$ROLLBACK_REVISION" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with: {python-version: '3.11'}
       - name: Configure Oracle client
@@ -46,9 +48,14 @@ jobs:
           printf '%s\n' "$OCI_PRIVATE_KEY" > ~/.oci/key.pem
           chmod 600 ~/.oci/key.pem
           printf '[DEFAULT]\nuser=%s\nfingerprint=%s\ntenancy=%s\nregion=us-ashburn-1\nkey_file=~/.oci/key.pem\n' "$OCI_CLI_USER" "$OCI_CLI_FINGERPRINT" "$OCI_CLI_TENANCY" > ~/.oci/config
+      - name: Save processing boundaries before rollback
+        id: drain
+        run: python scripts/drain_processing.py begin
       - name: Restart and verify the selected version
-        env:
-          EXPECTED_REVISION: ${{ inputs.revision }}
         run: |
+          docker buildx imagetools create -t iad.ocir.io/ide2oawxnq9y/podcast-tool:latest "iad.ocir.io/ide2oawxnq9y/podcast-tool:$EXPECTED_REVISION"
           oci container-instances container-instance restart --container-instance-id "$CONTAINER_INSTANCE_ID"
           python scripts/verify_deployment.py
+      - name: Release processing drain
+        if: always() && steps.drain.outcome != 'skipped' && steps.drain.outcome != ''
+        run: python scripts/drain_processing.py end

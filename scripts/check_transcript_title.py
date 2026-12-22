@@ -8,6 +8,10 @@ import json
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, local_context_sync
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, expect
 
@@ -34,8 +38,8 @@ def main():
     result = []
     try:
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(executable_path='/usr/bin/chromium', chromium_sandbox=True, headless=True)
-            context = browser.new_context(ignore_https_errors=False, service_workers='block')
+            browser = pw.chromium.launch(**chromium_options())
+            context = local_context_sync(browser, ignore_https_errors=False, service_workers='block')
             metadata = {'fail': False}
             held = []
             def api(route):

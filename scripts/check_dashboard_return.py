@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, local_context
 from scripts.check_library_browser import fixtures, serve
 from scripts.check_page_loading import token
 from playwright.async_api import async_playwright
@@ -18,7 +19,7 @@ async def check(browser, origin, width, design, theme, output):
                 'title':f'Controlled summary {i}', 'source':'Controlled source',
                 'date':'2026-11-14', 'status':'completed', 'topics_count':2}
                for i in range(40)]
-    context = await browser.new_context(viewport={'width':width,'height':900}, service_workers='block')
+    context = await local_context(browser, viewport={'width':width,'height':900}, service_workers='block')
     await context.add_init_script('''
         localStorage.setItem('xyz_remember_me','true');localStorage.setItem('xyz_access_token',TOKEN);
         localStorage.setItem('xyz_user',JSON.stringify({id:'bench',email:'bench@example.com',authenticated:true}));
@@ -132,7 +133,7 @@ async def main():
     server=serve(Path(args.dist).resolve());results=[]
     try:
         async with async_playwright() as p:
-            browser=await p.webkit.launch() if args.webkit else await p.chromium.launch(executable_path=args.browser_path,chromium_sandbox=True)
+            browser=await p.webkit.launch() if args.webkit else await p.chromium.launch(**chromium_options(args.browser_path))
             try:
                 for width in args.widths:
                     for design in ['classic','editorial']:

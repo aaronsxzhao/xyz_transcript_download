@@ -1,13 +1,18 @@
 name: Restore original article formatting
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['social_content.py', 'source_rich_text.py', 'scripts/repair_article_formatting.py', '.github/workflows/repair-article-formatting.yml']
+    inputs:
+      confirm_authorized:
+        description: I have explicit authorization for this production repair and its scope
+        type: boolean
+        required: true
+        default: false
+
 permissions:
   contents: read
 jobs:
   repair:
+    if: github.ref == 'refs/heads/main' && inputs.confirm_authorized == true
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:

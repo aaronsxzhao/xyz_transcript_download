@@ -22,6 +22,11 @@ def app_for(path, method='GET'):
 @pytest.mark.parametrize('path,method,body,allowed',[
     ('/api/podcasts','GET',None,True),
     ('/api/library','GET',None,True),
+    ('/api/summaries/{eid}/html','GET',None,True),
+    ('/api/summaries/{eid}/markdown','GET',None,True),
+    ('/api/summaries/{eid}/html','POST',{},False),
+    ('/api/summaries/{eid}/notion','POST',{},False),
+    ('/api/summaries/export','GET',None,False),
     ('/api/video-notes/tasks','GET',None,True),
     ('/api/settings/models','POST',{'kind':'summary'},True),
     ('/api/settings/models','POST',{'kind':'summary','llm_base_url':'https://evil.example'},False),
@@ -38,7 +43,7 @@ def app_for(path, method='GET'):
 async def test_exact_route_and_method_allowlist(path,method,body,allowed):
     with patch('api.auth.USE_SUPABASE',True), patch('api.test_access._consume', return_value={'status':'ok','owner_id':OWNER}) as consume, patch('api.auth.verify_jwt_token_async') as jwt:
         async with AsyncClient(transport=ASGITransport(app=app_for(path,method)),base_url='http://test') as client:
-            response=await client.request(method,path,json=body,headers={'Authorization':'Bearer '+TOKEN})
+            response=await client.request(method,path.replace("{eid}", "fixture"),json=body,headers={'Authorization':'Bearer '+TOKEN})
     assert response.status_code == (200 if allowed else 403)
     if allowed: assert response.json()=={'owner':OWNER}
     else: consume.assert_not_called()

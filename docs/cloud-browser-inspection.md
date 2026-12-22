@@ -1,41 +1,30 @@
 # Cloud browser inspection
 
-The managed cloud image was validated with system Chromium 154.0.8037.57,
-Python 3.12.14, Playwright 1.62.0 and Node 24.19.0. No installation was needed.
-This is a shell-driven headless browser; it does not require the built-in Browser
-plugin and does not provide a shared desktop for manual sign-in.
+Use local fixtures by default. The shell Playwright path is available even
+without a browser plugin. Keep Chromium sandboxing, certificate verification,
+the inherited proxy and CA trust. A host permission failure is an environment
+blocker. Never weaken these controls to get a passing run.
 
 ## Preflight and permissions
 
-Read the environment status and `/etc/codex/network-policy.json`. Inspect existing
-versions and missing linked libraries before installing anything:
+Use Playwright 1.48 or later. Use a Playwright-managed browser or specify
+a trusted binary via `--browser-path` or `XYZ_CHROMIUM_PATH`. On macOS the
+checks can use installed Chrome. Inspect local policy and missing dependencies
+if a launch fails. Obtain host permission through the supported channel
+when needed.
 
-```sh
-chromium --version
-python --version
-node --version
-python -c "import importlib.metadata; print(importlib.metadata.version('playwright'))"
-ldd /usr/lib/chromium/chromium
-```
+The smoke script requires an explicit `--origin`. Remote inspection also requires
+specific user authorization for that target and `--allow-remote` with a bare
+HTTPS origin. Never supply credentials in URLs. A deployment request does not
+authorize direct AIPAI website or API inspection. For local smoke checks point
+`LOCAL_ORIGIN` to a controlled loopback test server.
 
-The restricted shell denied Chromium crashpad `setsockopt` with
-`Operation not permitted` (SIGTRAP). The same browser worked through the approved
-`exec_command` execution with `sandbox_permissions="require_escalated"`.
-Permission is granted by the execution host, not by this script or repository.
-Future tasks must use the supported permission request when necessary; a prior
-successful run does not grant permanent permissions. Record denials separately.
-
-Keep the inherited proxy and CA trust. The script explicitly enables Chromium's
-sandbox and TLS certificate verification. Do not add `--no-sandbox`, ignore TLS
-errors, disable web security or bypass the platform proxy. If the host cannot
-support secure Chromium, report the exact launch blocker. Do not weaken assertions.
-
-## Anonymous recurring inspection
+## Anonymous inspection
 
 From the repository root, use a new evidence directory per run:
 
 ```sh
-python scripts/check_cloud_browser.py \
+python scripts/check_cloud_browser.py --origin "$LOCAL_ORIGIN" \
   --output appearance-checks/cloud-browser/RUN-ID/anonymous
 ```
 
@@ -59,7 +48,7 @@ The browser process must have access to actual runtime values: an HTTP proxy
 placeholder is not necessarily usable as a UI password.
 
 ```sh
-python scripts/check_cloud_browser.py --authenticated \
+python scripts/check_cloud_browser.py --origin "$LOCAL_ORIGIN" --authenticated \
   --output appearance-checks/cloud-browser/RUN-ID/authenticated
 ```
 
@@ -84,9 +73,7 @@ script use a private umask; the generated evidence directory is gitignored.
 Record the git SHA and exact command alongside the report.
 
 After capture, open every accepted PNG using `view_image` or another available
-image-capable tool and inspect the actual contents. Create a separate
-`visual-review.json` with reviewed filenames, reviewer, timestamp, observations
-and defects. The script always leaves `visual_inspection: NOT_REVIEWED`; do not
+image-capable tool and inspect the actual contents. Record which images were inspected, the observations and any defects. The script always leaves `visual_inspection: NOT_REVIEWED`; do not
 change it based solely on screenshot existence or automated assertions.
 
 For a defect record the mode, SHA, viewport/theme, navigation and interaction

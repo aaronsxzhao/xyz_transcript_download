@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, continue_local, local_context
 from scripts.check_network_resilience import NetworkPreview, PreviewServer
 from scripts.check_page_loading import token
 from playwright.async_api import async_playwright, TimeoutError as BrowserTimeout
@@ -48,14 +49,14 @@ async def check(browser,dist,label):
     server=PreviewServer(('127.0.0.1',0),functools.partial(handler,directory=str(dist),bootstrap=True))
     threading.Thread(target=server.serve_forever,daemon=True).start()
     origin=f'http://127.0.0.1:{server.server_port}';core=core_files(dist)
-    context=await browser.new_context(viewport={'width':390,'height':844},service_workers='block')
+    context=await local_context(browser, viewport={'width':390,'height':844},service_workers='block')
     await context.add_init_script("if(location.protocol==='http:'){localStorage.setItem('xyz_access_token',"+json.dumps(token(int(time.time())+3600))+");localStorage.setItem('xyz_user',JSON.stringify({id:'bench',email:'bench@example.com',authenticated:true}));window.WebSocket=class{static OPEN=1;readyState=0;send(){}close(){}}}")
     results={'label':label};denied=[];mode={'block':False,'css':False}
     async def assets(route):
         path=urlparse(route.request.url).path
         if (mode['css'] and path.endswith('.css')) or (mode['block'] and path.endswith('.js') and path not in core):
             denied.append(path);await route.fulfill(status=503,body='Synthetic unavailable file',content_type='text/css' if path.endswith('.css') else 'application/javascript');return
-        await route.continue_()
+        await continue_local(route)
     await context.route('**/assets/**',assets)
     cases=[('settings','/settings','select[aria-label="Summary provider"]'),
            ('podcast','/viewer/699acfb5de29766da924dee1','text=Readable podcast overview.'),
@@ -105,11 +106,11 @@ async def check(browser,dist,label):
 
 
 async def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--baseline-dist',type=Path);parser.add_argument('--browser-path');parser.add_argument('--browser-args',type=Path);parser.add_argument('--webkit',action='store_true');args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--baseline-dist',type=Path);parser.add_argument('--browser-path');parser.add_argument('--webkit',action='store_true');args=parser.parse_args()
     async with async_playwright() as p:
         for label,dist in [('before',args.baseline_dist),('after',Path(__file__).resolve().parents[1]/'web/dist')]:
             if not dist:continue
-            browser=await p.chromium.launch(executable_path=args.browser_path,headless=True,args=json.loads(args.browser_args.read_text()) if args.browser_args else ['--no-sandbox'])
+            browser=await p.chromium.launch(**chromium_options(args.browser_path))
             await check(browser,dist,label);await browser.close()
         if args.webkit:
             browser=await p.webkit.launch(headless=True);await check(browser,Path(__file__).resolve().parents[1]/'web/dist','after-webkit');await browser.close()

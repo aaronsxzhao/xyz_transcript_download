@@ -1,22 +1,17 @@
-# Repository working agreements
+# Working agreements
 
-For frontend, visual or interaction work, read [the UI design contract](docs/ui-design-contract.md) and [the regression contract](docs/ui-regression-contract.md) before editing. User instructions for the current task take precedence.
+Deliver the requested user outcome with the smallest complete change. Choose the method from the evidence. Distinguish investigation, implementation and release. Respect read-only requests. A clean audit needs no patch.
 
-- Start from current main in an isolated branch/worktree. Inspect relevant open PRs and the latest review evidence; do not overwrite another agent's work.
-- Preserve the confirmed Classic layout, two-line mobile brand, existing import entry position, visible statistics and expanded reader collection directory unless the user explicitly requests a change.
-- Use the existing Classic/Editorial themes and semantic tokens. Match adjacent ordinary content when adding series/episode UI.
-- Reproduce visual issues in a browser before fixing them. Test a production build, including persisted-theme cold starts and reloads, not only switching themes after startup.
-- For minor-only audits, fix only confirmed low-risk presentation issues. Changes to navigation, entry points, defaults, processing, retry, cancel, deletion or dismissal semantics are flow changes: report them unless already authorized by the user. Do not manufacture changes when checks pass.
-- Use synthetic or explicitly controlled data for write interactions. Do not trigger real payment, deletion, subscription or content reprocessing during an audit.
-- Record the tested commit, surfaces, viewport/theme/browser coverage, evidence and limitations. Local fixtures, CI WebKit, live-site checks and physical-device checks are distinct claims.
-- Run the relevant regression lanes documented below. Do not weaken assertions or raise budgets just to make a change pass. Deploy only within the user's authorization and verify the deployed revision and health, not merely a merged PR.
+## Boundaries
 
-## Cloud browser inspection
+- Preserve other people's work. Before edits, check current `main`, local state and relevant PRs or review evidence. Isolate changes when work overlaps or a release needs a branch. Read-only reviews need no checkout change.
+- Do not access the live AIPAI site or APIs directly without explicit permission. Use synthetic or explicitly controlled data. A release permits its established deployment and health checks only. Obtain specific authorization for real writes, historical repairs, reprocessing, model charges, subscriptions, payments, deletion and external disclosure.
+- Protect account isolation, source fidelity, checkpoints, credentials and private content. Keep browser sandboxing, TLS, proxy, CA trust and export isolation intact. Never publish raw customer data or secrets in evidence.
+- For minor presentation work, preserve navigation, entry points, defaults and action semantics unless the user authorizes a flow change. Report other findings separately.
 
-Missing built-in Browser tools does not establish that browser automation is unavailable.
-Use the validated shell-based Chromium/Playwright workflow in
-[docs/cloud-browser-inspection.md](docs/cloud-browser-inspection.md). Preserve the
-Chromium sandbox, certificate verification, proxy and CA trust. A shell permission
-failure is an environment blocker, not a frontend defect. Screenshot capture and
-actual image inspection are separate acceptance steps. Never count an anonymous
-or synthetic session as authenticated production coverage.
+## Validate the result
+
+- Test the affected journey and realistic failure or recovery paths. Reproduce defects where possible. Preserve quality gates, assertions and performance budgets. Explain unresolved failures and limitations.
+- For UI work consult the [design](docs/ui-design-contract.md) and [regression](docs/ui-regression-contract.md) contracts. Verify production builds, saved appearances, cold start and reload where relevant. Separate captured screenshots from inspected images, fixtures from live sessions and browser engines from physical devices. See [secure browser setup](docs/cloud-browser-inspection.md).
+- For generation and recovery consult [reading delivery](docs/reading-generation.md) and [processing](PROCESSING_RUNTIME.md). For authorized releases follow [release and rollback](docs/release.md). Verify the deployed revision and health, then clean up only this task's merged branch and worktree.
+- Report what changed for the user, what evidence supports it and what remains unverified. Include the tested revision and relevant coverage.

@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options, continue_local, local_context
 from scripts.check_library_browser import fixtures, serve
 from scripts.check_page_loading import token
 from playwright.async_api import async_playwright
@@ -16,7 +17,7 @@ from playwright.async_api import async_playwright
 async def check(browser, origin, width, output):
     task, _ = fixtures()
     task.update(markdown='# Synthetic review\n\nReadable notes stay available.\n\n![Test chart](/data/screenshots/test.jpg)', versions=[])
-    context = await browser.new_context(viewport={'width': width, 'height': 900}, service_workers='block')
+    context = await local_context(browser, viewport={'width': width, 'height': 900}, service_workers='block')
     await context.add_init_script('''
       localStorage.setItem('xyz_access_token',TOKEN);
       localStorage.setItem('xyz_user',JSON.stringify({id:'bench',email:'bench@example.com',authenticated:true}));
@@ -39,7 +40,7 @@ async def check(browser, origin, width, output):
     async def stall(route):
         intercepted.append(route.request.url)
         await held.wait()
-        await route.continue_()
+        await continue_local(route)
     await context.route('**/RegenerateDialog-*.js', stall)
     page = await context.new_page()
     await page.goto(origin+'/videos/bench')
@@ -78,7 +79,7 @@ async def check(browser, origin, width, output):
     async def stall_gallery(route):
         gallery_requests.append(route.request.url)
         await gallery_held.wait()
-        await route.continue_()
+        await continue_local(route)
     await context.route('**/ScreenshotGallery-*.js', stall_gallery)
     await page.get_by_role('button',name='Enlarge Test chart',exact=True).click()
     fallback = page.get_by_role('dialog',name='Enlarged screenshot',exact=True)
@@ -102,7 +103,7 @@ async def main():
     server=serve(Path(__file__).resolve().parents[1]/'web/dist')
     try:
         async with async_playwright() as p:
-            browser=await p.chromium.launch(executable_path=args.browser_path,args=['--no-sandbox'])
+            browser=await p.chromium.launch(**chromium_options(args.browser_path))
             results=[]
             for width in (390,1440):
                 result=await check(browser,f'http://127.0.0.1:{server.server_port}',width,args.output)

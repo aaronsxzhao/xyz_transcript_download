@@ -65,7 +65,9 @@ jobs:
 
   frontend:
     name: Frontend Checks
-    timeout-minutes: 45
+    timeout-minutes: 15
+    outputs:
+      lanes: ${{ steps.plan.outputs.lanes }}
     # Pin a supported runner for sandbox-enabled Chromium; never disable the
     # browser sandbox or relax host security policy to accommodate latest-image drift.
     runs-on: ubuntu-22.04
@@ -86,72 +88,212 @@ jobs:
       - name: Build frontend
         run: npm run build
         working-directory: web
-      - name: Prepare browser validation dependencies
+      - name: Select browser journeys and package the production build
+        id: plan
+        env:
+          BASE_REVISION: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          lanes='["startup","reading","library","controls","tasks"]'
+          if [[ "$BASE_REVISION" =~ ^[a-f0-9]{40}$ && "$BASE_REVISION" != 0000000000000000000000000000000000000000 ]]; then
+            git fetch --depth=1 origin "$BASE_REVISION"
+            # Only explicitly listed documentation can take the shorter path.
+            if git diff --quiet "$BASE_REVISION" HEAD -- . ':!docs/*.md' ':!AGENTS.md' ':!README.md' ':!README_CN.md' ':!DEPLOY.md' ':!ROLLBACK.md'; then
+              lanes='["reading"]'
+            fi
+          fi
+          echo "lanes=$lanes" >> "$GITHUB_OUTPUT"
+          tar -cf "$RUNNER_TEMP/frontend.tar" -C web dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-frontend
+          path: ${{ runner.temp }}/frontend.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  journeys:
+    name: Browser / ${{ matrix.lane }}
+    needs: frontend
+    if: github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: ${{ fromJSON(needs.frontend.outputs.lanes) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: production-frontend
+          path: ${{ runner.temp }}
+      - name: Load only the tested production assets
+        run: |
+          if [ -d web/dist ]; then mv web/dist "$RUNNER_TEMP/checkout-dist"; fi
+          tar -xf "$RUNNER_TEMP/frontend.tar" -C web
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@v4
+        if: matrix.lane == 'startup'
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Compare against the base source build
+        if: matrix.lane == 'startup'
         timeout-minutes: 8
         env:
           BASE_REVISION: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [ -n "$BASE_REVISION" ] && [ "$BASE_REVISION" != "0000000000000000000000000000000000000000" ]; then
+          mkdir -p /tmp/library-baseline/web
+          if [[ -n "$BASE_REVISION" && "$BASE_REVISION" != 0000000000000000000000000000000000000000 ]]; then
             git fetch --depth=1 origin "$BASE_REVISION"
           else
             BASE_REVISION=HEAD
           fi
-          mkdir -p /tmp/library-baseline
-          git archive "$BASE_REVISION" web/dist | tar -x -C /tmp/library-baseline
-          pip install playwright
-          python -m playwright install --with-deps chromium webkit
-      - name: Check native article media controls
-        timeout-minutes: 3
+          if git diff --quiet "$BASE_REVISION" HEAD -- web; then
+            echo "Identical frontend sources, using the current build as a control."
+            cp -R web/dist /tmp/library-baseline/web/
+          else
+            git archive "$BASE_REVISION" web | tar -x -C /tmp/library-baseline
+            npm --prefix /tmp/library-baseline/web ci
+            npm --prefix /tmp/library-baseline/web run build
+          fi
+      - name: Prepare sandboxed browsers
+        timeout-minutes: 8
         run: |
-          python scripts/check_article_media_controls.py
-          python scripts/check_article_media_controls.py --webkit
+          pip install 'playwright>=1.48' rich markdown-it-py python-dotenv
+          python -m playwright install --with-deps chromium webkit
+      - name: Check navigation, reload and repeat request counts
+        if: matrix.lane == 'startup'
+        timeout-minutes: 3
+        run: python scripts/check_repeat_visits.py --baseline-dist /tmp/library-baseline/web/dist --runs 1
       - name: Check first paint and connection recovery
+        if: matrix.lane == 'startup'
         timeout-minutes: 5
         run: |
           python scripts/check_first_paint.py
           python scripts/check_network_resilience.py --baseline-dist /tmp/library-baseline/web/dist
-      - name: Check YouTube verification UI
-        timeout-minutes: 3
-        run: |
-          python scripts/check_youtube_verification_browser.py
-          python scripts/check_youtube_verification_browser.py --webkit
-      - name: Check approved design refinements
-        timeout-minutes: 5
-        run: |
-          python scripts/check_review_fixes.py --browser-path /usr/bin/google-chrome
-          python scripts/check_review_fixes.py --webkit --widths 320 390 820 1440 --output appearance-checks/design-refinements-webkit
-      - name: Capture cold-start page matrix
-        timeout-minutes: 5
-        run: python scripts/check_ui_page_matrix.py --output appearance-checks/page-matrix
-      - name: Upload page matrix evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ui-page-matrix
-          path: appearance-checks/page-matrix/
-          if-no-files-found: ignore
-      - name: Check persisted series themes and grouped pagination
-        run: |
-          python scripts/check_series_theme_browser.py
-          python scripts/check_series_theme_browser.py --webkit
-          python scripts/check_series_spacing.py
-          python scripts/check_series_spacing.py --webkit
-
-      - name: Check unassigned channel grouping and pagination
-        timeout-minutes: 4
-        run: python scripts/check_unassigned_channels.py
-      - name: Check multipart reader horizontal bounds
-        timeout-minutes: 5
-        run: |
-          python scripts/check_bilibili_parts_browser.py
-          python scripts/check_bilibili_parts_browser.py --webkit
       - name: Check Editorial Chinese font rendering
+        if: matrix.lane == 'startup'
         timeout-minutes: 3
         run: |
           python scripts/check_editorial_fonts.py --output appearance-checks/fonts-chromium
           python scripts/check_editorial_fonts.py --webkit --output appearance-checks/fonts-webkit
           python scripts/check_editorial_font_loading.py --baseline-dist /tmp/library-baseline/web/dist --webkit
+      - name: Check WebKit reader and document startup
+        if: matrix.lane == 'startup'
+        timeout-minutes: 5
+        run: |
+          python scripts/check_reader_layout.py --webkit
+          python scripts/check_document_startup.py --baseline-dist /tmp/library-baseline/web/dist --webkit
+          python scripts/check_page_boundaries.py --baseline-dist /tmp/library-baseline/web/dist --webkit
+      - name: Check library navigation and loading
+        if: matrix.lane == 'startup'
+        timeout-minutes: 5
+        run: |
+          python scripts/check_library_browser.py --baseline-dist /tmp/library-baseline/web/dist
+          python scripts/check_page_loading.py --baseline-dist /tmp/library-baseline/web/dist
+      - name: Check private HTML and PDF exports, transcript titles and coverage retry
+        if: matrix.lane == 'reading'
+        timeout-minutes: 4
+        run: |
+          python scripts/check_secure_exports.py --output appearance-checks/secure-exports
+          python scripts/check_transcript_title.py
+          python scripts/check_coverage_review_browser.py
+      - name: Check native article media controls
+        if: matrix.lane == 'reading'
+        timeout-minutes: 3
+        run: |
+          python scripts/check_article_media_controls.py
+          python scripts/check_article_media_controls.py --webkit
+      - name: Check multipart reader horizontal bounds
+        if: matrix.lane == 'reading'
+        timeout-minutes: 5
+        run: |
+          python scripts/check_bilibili_parts_browser.py
+          python scripts/check_bilibili_parts_browser.py --webkit
+      - name: Check rich summary themes and article interactions
+        if: matrix.lane == 'reading'
+        timeout-minutes: 5
+        run: |
+          python scripts/check_summary_theme.py
+          python scripts/check_currency_math.py --output /tmp/currency-math
+          python scripts/check_summary_theme.py --webkit --output /tmp/summary-theme-webkit
+      - name: Check reader interactions and exports
+        if: matrix.lane == 'reading'
+        timeout-minutes: 5
+        run: |
+          python scripts/check_reader_interactions.py
+          python scripts/check_unified_readers.py
+      - name: Check reader recovery from stalled modules
+        if: matrix.lane == 'reading'
+        timeout-minutes: 3
+        run: python scripts/check_reader_recovery.py
+      - name: Check series discovery, filtering and navigation
+        if: matrix.lane == 'library'
+        timeout-minutes: 3
+        run: python scripts/check_series_browser.py
+      - name: Check persisted series themes and grouped pagination
+        if: matrix.lane == 'library'
+        run: |
+          python scripts/check_series_theme_browser.py
+          python scripts/check_series_theme_browser.py --webkit
+          python scripts/check_series_spacing.py
+          python scripts/check_series_spacing.py --webkit
+      - name: Check unassigned channel grouping and pagination
+        if: matrix.lane == 'library'
+        timeout-minutes: 4
+        run: python scripts/check_unassigned_channels.py
+      - name: Check collection controls and protected list actions
+        if: matrix.lane == 'library'
+        timeout-minutes: 4
+        run: |
+          python scripts/check_summary_actions_browser.py
+          python scripts/check_summary_actions_browser.py --webkit
+          python scripts/check_design_refinements.py
+          python scripts/check_design_refinements.py --webkit --output appearance-checks/design-refinements-webkit
+      - name: Check dashboard reader return positions
+        if: matrix.lane == 'library'
+        timeout-minutes: 5
+        run: |
+          python scripts/check_dashboard_return.py &
+          dashboard_return_chromium_pid=$!
+          python scripts/check_dashboard_return.py --webkit
+          wait "$dashboard_return_chromium_pid"
+      - name: Check video and podcast reader return positions
+        if: matrix.lane == 'library'
+        timeout-minutes: 7
+        run: |
+          python scripts/check_list_return.py &
+          list_return_chromium_pid=$!
+          python scripts/check_list_return.py --webkit
+          wait "$list_return_chromium_pid"
+      - name: Check collection list wrapping and alignment
+        if: matrix.lane == 'library'
+        timeout-minutes: 4
+        run: |
+          python scripts/check_collection_lists.py --output appearance-checks/collection-lists/chromium
+          python scripts/check_collection_lists.py --webkit --output appearance-checks/collection-lists/webkit
+      - name: Check approved design refinements
+        if: matrix.lane == 'controls'
+        timeout-minutes: 5
+        run: |
+          python scripts/check_review_fixes.py --browser-path /usr/bin/google-chrome
+          python scripts/check_review_fixes.py --webkit --widths 320 390 820 1440 --output appearance-checks/design-refinements-webkit
+      - name: Capture cold-start page matrix
+        if: matrix.lane == 'controls'
+        timeout-minutes: 5
+        run: python scripts/check_ui_page_matrix.py --output appearance-checks/page-matrix
+      - name: Upload page matrix evidence
+        if: always() && matrix.lane == 'controls'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-page-matrix
+          path: appearance-checks/page-matrix/
+          if-no-files-found: ignore
       - name: Check appearance and retained state
+        if: matrix.lane == 'controls'
         timeout-minutes: 5
         run: |
           mkdir -p appearance-checks
@@ -159,39 +301,8 @@ jobs:
           python scripts/check_appearance.py --webkit --widths 390 | tee appearance-checks/webkit.log
           python scripts/check_tablet_controls.py | tee appearance-checks/tablet-chromium.log
           python scripts/check_tablet_controls.py --webkit --widths 744 820 1024 | tee appearance-checks/tablet-webkit.log
-      - name: Upload appearance failure evidence
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: appearance-failure-pr
-          path: appearance-checks/
-          if-no-files-found: ignore
-      - name: Check collection controls and protected list actions
-        timeout-minutes: 4
-        run: |
-          python scripts/check_summary_actions_browser.py
-          python scripts/check_summary_actions_browser.py --webkit
-          python scripts/check_design_refinements.py
-          python scripts/check_design_refinements.py --webkit --output appearance-checks/design-refinements-webkit
-      - name: Check authentication form interactions
-        timeout-minutes: 3
-        run: |
-          python scripts/check_auth_forms.py
-          python scripts/check_auth_forms.py --webkit --widths 390
-      - name: Check podcast form interactions
-        timeout-minutes: 3
-        run: |
-          python scripts/check_podcast_forms.py
-          python scripts/check_podcast_forms.py --webkit --widths 390
-      - name: Check Xiaoyuzhou subscription import feedback
-        timeout-minutes: 3
-        run: |
-          python scripts/check_subscription_import.py
-          python scripts/check_subscription_import.py --webkit
-      - name: Check concurrent podcast actions and navigation
-        timeout-minutes: 3
-        run: python scripts/check_podcast_actions.py
       - name: Check Editorial and Classic controls in Chromium and WebKit
+        if: matrix.lane == 'controls'
         timeout-minutes: 10
         run: |
           python scripts/check_editorial_components.py &
@@ -204,18 +315,13 @@ jobs:
           wait "$classic_check_pid"
           wait "$webkit_check_pid"
       - name: Check global notification themes and keyboard dismissal
+        if: matrix.lane == 'controls'
         timeout-minutes: 3
         run: |
           python scripts/check_global_feedback.py
           python scripts/check_global_feedback.py --webkit --output /tmp/global-feedback-webkit
-      - name: Check rich summary themes and article interactions
-        timeout-minutes: 5
-        run: |
-          python scripts/check_summary_theme.py
-          python scripts/check_currency_math.py --output /tmp/currency-math
-          python scripts/check_summary_theme.py --webkit --output /tmp/summary-theme-webkit
       - name: Upload Editorial failure evidence
-        if: failure()
+        if: failure() && matrix.lane == 'controls'
         uses: actions/upload-artifact@v4
         with:
           name: editorial-component-failure
@@ -227,36 +333,53 @@ jobs:
             /tmp/global-feedback-webkit/
           if-no-files-found: ignore
       - name: Check mobile controls in Chromium
+        if: matrix.lane == 'controls'
         timeout-minutes: 5
         run: python scripts/check_mobile_controls.py
       - name: Check mobile controls in WebKit
+        if: matrix.lane == 'controls'
         timeout-minutes: 5
         run: python scripts/check_mobile_controls.py --webkit --widths 320 390 430
       - name: Check Editorial light interactions
+        if: matrix.lane == 'controls'
         timeout-minutes: 5
         run: |
           python scripts/check_mobile_controls.py --webkit --widths 390 820 --design editorial --theme light
           python scripts/check_reader_themes.py
-      - name: Check WebKit reader and document startup
-        timeout-minutes: 5
-        run: |
-          python scripts/check_reader_layout.py --webkit
-          python scripts/check_document_startup.py --baseline-dist /tmp/library-baseline/web/dist --webkit
-          python scripts/check_page_boundaries.py --baseline-dist /tmp/library-baseline/web/dist --webkit
-      - name: Check library navigation and loading
-        timeout-minutes: 5
-        run: |
-          python scripts/check_library_browser.py --baseline-dist /tmp/library-baseline/web/dist
-          python scripts/check_page_loading.py --baseline-dist /tmp/library-baseline/web/dist
-      - name: Check reader interactions and exports
-        timeout-minutes: 5
-        run: |
-          python scripts/check_reader_interactions.py
-          python scripts/check_unified_readers.py
-      - name: Check reader recovery from stalled modules
+      - name: Check progress continuity and reduced motion
+        if: matrix.lane == 'tasks'
         timeout-minutes: 3
-        run: python scripts/check_reader_recovery.py
+        run: python scripts/check_progress_motion.py
+      - name: Check YouTube verification UI
+        if: matrix.lane == 'tasks'
+        timeout-minutes: 3
+        run: |
+          python scripts/check_youtube_verification_browser.py
+          python scripts/check_youtube_verification_browser.py --webkit
+      - name: Check authentication form interactions
+        if: matrix.lane == 'tasks'
+        timeout-minutes: 3
+        run: |
+          python scripts/check_auth_forms.py
+          python scripts/check_auth_forms.py --webkit --widths 390
+      - name: Check podcast form interactions
+        if: matrix.lane == 'tasks'
+        timeout-minutes: 3
+        run: |
+          python scripts/check_podcast_forms.py
+          python scripts/check_podcast_forms.py --webkit --widths 390
+      - name: Check Xiaoyuzhou subscription import feedback
+        if: matrix.lane == 'tasks'
+        timeout-minutes: 3
+        run: |
+          python scripts/check_subscription_import.py
+          python scripts/check_subscription_import.py --webkit
+      - name: Check concurrent podcast actions and navigation
+        if: matrix.lane == 'tasks'
+        timeout-minutes: 3
+        run: python scripts/check_podcast_actions.py
       - name: Check task workspace and performance
+        if: matrix.lane == 'tasks'
         timeout-minutes: 5
         run: |
           python scripts/check_workspace_visuals.py
@@ -266,30 +389,18 @@ jobs:
           python scripts/check_performance_backlog.py
           python scripts/check_dashboard_recent.py
           python scripts/check_dashboard_recent.py --webkit --widths 390
-      - name: Check dashboard reader return positions
-        timeout-minutes: 5
-        run: |
-          python scripts/check_dashboard_return.py &
-          dashboard_return_chromium_pid=$!
-          python scripts/check_dashboard_return.py --webkit
-          wait "$dashboard_return_chromium_pid"
-      - name: Check video and podcast reader return positions
-        timeout-minutes: 7
-        run: |
-          python scripts/check_list_return.py &
-          list_return_chromium_pid=$!
-          python scripts/check_list_return.py --webkit
-          wait "$list_return_chromium_pid"
-      - name: Check collection list wrapping and alignment
-        timeout-minutes: 4
-        run: |
-          python scripts/check_collection_lists.py --output appearance-checks/collection-lists/chromium
-          python scripts/check_collection_lists.py --webkit --output appearance-checks/collection-lists/webkit
+      - name: Upload failure evidence for this journey
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: appearance-failure-${{ matrix.lane }}
+          path: appearance-checks/
+          if-no-files-found: ignore
 
   appearance-monitor:
     name: Scheduled Appearance Checks
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-22.04
     timeout-minutes: 15
     concurrency:
       group: scheduled-appearance-checks
@@ -311,7 +422,7 @@ jobs:
           npm run build
       - name: Prepare browsers
         run: |
-          pip install playwright
+          pip install 'playwright>=1.48'
           python -m playwright install --with-deps chromium webkit
       - name: Check appearance and retained state
         run: |
@@ -412,7 +523,7 @@ jobs:
   summary:
     name: Test Summary
     runs-on: ubuntu-latest
-    needs: [test, frontend, appearance-monitor, video-write-order, health-check]
+    needs: [test, frontend, journeys, appearance-monitor, video-write-order, health-check]
     if: always()
     
     steps:
@@ -420,6 +531,7 @@ jobs:
         env:
           DATABASE_RESULT: ${{ needs.video-write-order.result }}
           BACKEND_RESULT: ${{ needs.test.result }}
+          JOURNEY_RESULT: ${{ needs.journeys.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           APPEARANCE_RESULT: ${{ needs.appearance-monitor.result }}
           HEALTH_RESULT: ${{ needs.health-check.result }}
@@ -432,11 +544,9 @@ jobs:
             expected_health=success
             expected_frontend=skipped
             expected_appearance=success
-          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            expected_appearance=success
           fi
-          if [ "$HEALTH_RESULT" != "$expected_health" ] || [ "$DATABASE_RESULT" != "success" ] || [ "$BACKEND_RESULT" != "success" ] || [ "$FRONTEND_RESULT" != "$expected_frontend" ] || [ "$APPEARANCE_RESULT" != "$expected_appearance" ]; then
-            echo "❌ Required checks did not pass: health=$HEALTH_RESULT database=$DATABASE_RESULT backend=$BACKEND_RESULT frontend=$FRONTEND_RESULT appearance=$APPEARANCE_RESULT"
+          if [ "$HEALTH_RESULT" != "$expected_health" ] || [ "$DATABASE_RESULT" != "success" ] || [ "$BACKEND_RESULT" != "success" ] || [ "$FRONTEND_RESULT" != "$expected_frontend" ] || [ "$JOURNEY_RESULT" != "$expected_frontend" ] || [ "$APPEARANCE_RESULT" != "$expected_appearance" ]; then
+            echo "❌ Required checks did not pass: health=$HEALTH_RESULT database=$DATABASE_RESULT backend=$BACKEND_RESULT frontend=$FRONTEND_RESULT journeys=$JOURNEY_RESULT appearance=$APPEARANCE_RESULT"
             exit 1
           fi
           echo "✅ All required tests passed!"

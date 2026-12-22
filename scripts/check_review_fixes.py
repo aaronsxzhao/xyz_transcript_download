@@ -2,6 +2,7 @@
 import argparse,asyncio,json,sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from scripts.browser_checks import chromium_options
 from playwright.async_api import async_playwright
 from scripts.check_appearance import context_for, design_toggle
 from scripts.check_editorial_components import CONTROL
@@ -64,7 +65,7 @@ async def main():
  server=serve(Path(__file__).resolve().parents[1]/'web/dist');results=[]
  try:
   async with async_playwright() as pw:
-   browser=await pw.webkit.launch() if a.webkit else await pw.chromium.launch(executable_path=a.browser_path,chromium_sandbox=True)
+   browser=await pw.webkit.launch() if a.webkit else await pw.chromium.launch(**chromium_options(a.browser_path))
    try:
     for width in a.widths:
      for design in ['classic','editorial']:

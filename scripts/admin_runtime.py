@@ -27,7 +27,7 @@ def run_private_child(script, timeout=1800):
         environment['XYZ_DATA_DIR'] = directory
         result = subprocess.run([sys.executable, script, '--child'], env=environment,
                                 capture_output=True, text=True, timeout=timeout)
-    # Child output is a fixed-label numeric report. Never forward raw logs.
+    # Emit counts and known outcome codes only. Never forward raw logs.
     reports = []
     for line in result.stdout.splitlines():
         try:
@@ -35,7 +35,15 @@ def run_private_child(script, timeout=1800):
         except ValueError:
             continue
         if isinstance(row, dict) and row.get('operation') in {'backup', 'media_recovery', 'publication_dates'}:
-            reports.append({k: v for k, v in row.items() if k == 'operation' or type(v) is int})
+            safe = {k: v for k, v in row.items() if k == 'operation' or type(v) is int}
+            if row['operation'] == 'publication_dates':
+                fields = {'operation', 'examined', 'repaired', 'unavailable', 'verified', 'failed',
+                          'conflicts', 'source_errors', 'write_errors', 'verification_errors'}
+                safe = {k: v for k, v in safe.items() if k in fields}
+                if row.get('outcome') in ('complete', 'no_eligible', 'partial', 'failed',
+                                          'conflict', 'unavailable'):
+                    safe['outcome'] = row['outcome']
+            reports.append(safe)
     for row in reports:
         print(json.dumps(row), flush=True)
     return result.returncode if reports else 1
