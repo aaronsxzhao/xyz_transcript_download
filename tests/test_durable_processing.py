@@ -293,3 +293,125 @@ def test_adoption_does_not_finalize_cancellation_owned_by_live_workers(store, mo
     db.update_task.assert_not_called()
     assert store.latest('alice','video','video')['state']=='running'
     assert job.status=='cancelling'
+
+
+@pytest.mark.parametrize('active', [False, True])
+def test_dispatcher_backs_off_only_on_consecutive_idle_failures(active, monkeypatch):
+    from api.worker import Worker
+    store = Mock(cloud=True)
+    poll = store.control if active else store.claim
+    poll.side_effect = [RuntimeError('402')] * 7 + [None, RuntimeError('402')]
+    store.claim.return_value = None
+    worker = Worker(store=store)
+    worker.idle_wake = threading.Event()
+    worker.adopt = Mock()
+    if active:
+        future = Mock()
+        future.done.return_value = False
+        worker.active['job'] = (future, Mock())
+        store.heartbeat.return_value = {}
+    worker.last_poll = 0
+    delays = []
+
+    def observe(delay):
+        delays.append(delay)
+        if len(delays) <= 7:
+            assert worker.last_poll == 0
+        if len(delays) == 9:
+            worker.stop_event.set()
+
+    monkeypatch.setattr(worker.stop_event if active else worker.idle_wake, 'wait', observe)
+    try:
+        worker.loop()
+        assert delays == ([3] * 9 if active else [3, 6, 12, 24, 48, 60, 60, 15, 3])
+        assert worker.last_poll > 0
+        assert store.heartbeat.call_count == int(active)
+        assert store.control.call_count == (9 if active else 0)
+        assert store.claim.call_count == (1 if active else 9)
+    finally:
+        worker.stop()
+
+
+def test_cloud_admission_wakes_idle_worker_across_store_instances(monkeypatch):
+    from api.worker import Worker
+    import execution_store
+    signal = threading.Event()
+    monkeypatch.setattr(execution_store, 'embedded_work_available', signal)
+    monkeypatch.setattr('api.worker.embedded_work_available', signal)
+    client = Mock()
+    request = client.rpc.return_value.execute
+    request.side_effect = RuntimeError('unavailable')
+    api_store = Store(client=client)
+    with pytest.raises(RuntimeError):
+        enqueue(api_store)
+    assert not signal.is_set()
+    request.side_effect = None
+    request.return_value.data = 'queued-id'
+    store = Store(client=Mock())
+    worker = Worker(store=store)
+    worker.adopt = Mock()
+    store.prune = Mock()
+    store.claim = Mock(return_value=None)
+    store.control = Mock()
+    waiting, resumed = threading.Event(), threading.Event()
+    real_wait = signal.wait
+    delays = []
+
+    def wait(delay):
+        delays.append(delay)
+        (waiting if len(delays) == 1 else resumed).set()
+        return real_wait(delay)
+
+    monkeypatch.setattr(signal, 'wait', wait)
+    worker.start()
+    try:
+        assert waiting.wait(2)
+        assert enqueue(api_store) == 'queued-id'
+        assert resumed.wait(2)
+        assert delays == [15, 15]
+        assert store.claim.call_count == 2
+        store.control.assert_not_called()
+    finally:
+        worker.stop()
+    assert not worker.thread.is_alive()
+
+
+def test_standalone_worker_keeps_cross_process_poll_interval(monkeypatch):
+    from api.worker import Worker
+    store = Mock(cloud=True)
+    store.claim.return_value = None
+    worker = Worker(store=store, group='worker')
+    worker.adopt = Mock()
+    wait = Mock(side_effect=lambda delay: worker.stop_event.set())
+    monkeypatch.setattr(worker.stop_event, 'wait', wait)
+    try:
+        worker.loop()
+        wait.assert_called_once_with(3)
+        store.claim.assert_called_once_with(worker.ident, 'worker', worker.revision)
+    finally:
+        worker.stop()
+
+
+def test_recovery_respects_cloud_completion_of_pending_local_job(monkeypatch):
+    from api.worker import Worker
+    from api.routers import processing
+    from api.schemas import ProcessingStatus
+    monkeypatch.setattr('config.USE_SUPABASE', True)
+    job = ProcessingStatus(job_id='stale', user_id='owner', status='pending')
+    monkeypatch.setattr(processing, 'jobs', {'stale': job})
+    restore = Mock(return_value=[dict(job.model_dump(), status='completed')])
+    monkeypatch.setattr('api.job_persistence.restore_jobs', restore)
+    client = Mock()
+    query = client.table.return_value.select.return_value.in_.return_value
+    query.order.return_value.limit.return_value.execute.return_value.data = []
+    monkeypatch.setattr('api.supabase_client.get_supabase_admin_client', lambda: client)
+    store = Mock()
+    store.recovery_records.return_value = {}
+    worker = Worker(store=store)
+    try:
+        worker.adopt()
+        restore.assert_called_once_with()
+        store.latest.assert_not_called()
+        store.enqueue.assert_not_called()
+    finally:
+        worker.stop()

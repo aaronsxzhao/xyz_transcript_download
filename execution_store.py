@@ -2,6 +2,7 @@
 import json
 import os
 import sqlite3
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
@@ -9,6 +10,9 @@ from pathlib import Path
 
 
 CHECKPOINT_MAX_BYTES = 1_000_000
+# Each request can create a separate Store. Share only a wake signal within
+# the process, never a task ID or payload. The database still decides ownership.
+embedded_work_available = threading.Event()
 
 
 def enabled():
@@ -102,7 +106,9 @@ class Store:
 
     def enqueue(self,owner,kind,task,source,payload):
         if self.cloud:
-            return self.client.rpc('enqueue_processing_work',{'p_user':owner,'p_kind':kind,'p_task':task,'p_source':source,'p_payload':payload}).execute().data
+            ident = self.client.rpc('enqueue_processing_work',{'p_user':owner,'p_kind':kind,'p_task':task,'p_source':source,'p_payload':payload}).execute().data
+            embedded_work_available.set()
+            return ident
         import time
         now=time.time();ident=str(uuid.uuid4())
         with self.connection() as db:
