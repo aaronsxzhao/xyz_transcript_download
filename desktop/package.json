@@ -71,6 +71,9 @@
     "@electron/asar": "4.3.4",
     "glob": "14.0.6",
     "minimatch@>=7 <11.0.8": "11.0.13",
+    "app-builder-lib": {
+      "semver@~7.7.3": "7.8.6"
+    },
     "tar": "8.1.8"
   }
 }
