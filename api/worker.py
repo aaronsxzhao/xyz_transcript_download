@@ -10,7 +10,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from execution_store import get_store
+from execution_store import embedded_work_available, get_store
 from processing_execution import Execution, ProcessingPaused, ProcessingStopped, bind
 from logger import get_logger
 
@@ -44,6 +44,7 @@ class Worker:
         self.ident=str(uuid.uuid4())
         self.slots=slots
         self.stop_event=threading.Event()
+        self.idle_wake = embedded_work_available if group == 'embedded' and self.store.cloud else None
         self.pool=ThreadPoolExecutor(max_workers=slots,thread_name_prefix='durable_content')
         self.active={}
         self.thread=None
@@ -57,6 +58,8 @@ class Worker:
 
     def stop(self):
         self.stop_event.set()
+        if self.idle_wake:
+            self.idle_wake.set()
         for _,execution in list(self.active.values()): execution.pause_requested=True
         if self.thread: self.thread.join(timeout=5)
         self.pool.shutdown(wait=False,cancel_futures=True)
@@ -70,9 +73,13 @@ class Worker:
         # Legacy jobs.json is still loaded on startup. Cloud-only recovery used
         # to leave these visible as Queued forever without ever admitting them.
         with processing._jobs_lock:
-            retained={job.job_id:job.model_dump() for job in processing.jobs.values()}
+            retained = {job.job_id: job.model_dump() for job in processing.jobs.values()
+                        if job.status not in TERMINAL}
         if USE_SUPABASE:
-            retained.update({row['job_id']:row for row in restore_jobs()})
+            # A newer terminal cloud row must still override a stale local job.
+            # When idle, skip the startup history and fetch only unfinished work.
+            saved = restore_jobs() if retained else restore_jobs(active_only=True)
+            retained.update({row['job_id']: row for row in saved})
         jobs = [ProcessingStatus(**data) for data in retained.values() if data.get('status') not in TERMINAL]
         known = self.store.recovery_records('podcast', ((job.user_id, job.job_id) for job in jobs))
         for job in jobs:
@@ -146,13 +153,15 @@ class Worker:
                     try: self.store.prune()
                     except Exception as error: logger.warning('Checkpoint cleanup temporarily unavailable: %s',type(error).__name__)
                     last_prune=now
-                control=self.store.control()
-                for key,(future,execution) in list(self.active.items()):
+                for key,(future,_) in list(self.active.items()):
                     if future.done():
                         try: future.result()
                         except BaseException as error: logger.warning('Worker attempt ended: %s',type(error).__name__)
                         self.active.pop(key,None)
-                        continue
+                # Both claim implementations check drain state atomically. Only
+                # running executions need a separate read to request a pause.
+                control = self.store.control() if self.active else None
+                for key,(_,execution) in list(self.active.items()):
                     row=self.store.heartbeat(key,self.ident,execution.snapshot())
                     if row is None: execution.lease_lost=True
                     elif row.get('cancel_requested'):
@@ -177,7 +186,14 @@ class Worker:
                 # A sustained outage must not slow heartbeats for active leases.
                 idle_failures = 0 if self.active else min(idle_failures + 1, 6)
             delay = min(60, 3 * 2 ** max(0, idle_failures - 1))
-            self.stop_event.wait(delay)
+            if self.idle_wake and not self.active:
+                # Local admissions wake us immediately. Poll as a fallback for
+                # other processes and expired leases even without a signal.
+                if self.stop_event.is_set(): break
+                self.idle_wake.wait(delay if idle_failures else 15)
+                self.idle_wake.clear()
+            else:
+                self.stop_event.wait(delay)
 
     def run(self,row,execution):
         execution.attempt = row.get('attempts')

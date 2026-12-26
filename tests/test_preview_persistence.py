@@ -48,13 +48,15 @@ async def test_backfill_skips_existing_previews_and_creates_only_missing(tmp_pat
     monkeypatch.setattr(media,'DATA_DIR',tmp_path)
     monkeypatch.setattr(media,'USE_SUPABASE',True)
     storage=Mock();client=Mock();client.storage.from_.return_value=storage
-    storage.list.side_effect=[[{'name':'existing.jpg'},{'name':'corrupt.jpg'},{'name':'old.jpg'}],[]]
+    storage.list.side_effect=[[{'name':'existing.jpg'},{'name':'corrupt.jpg'},{'name':'old.jpg'}],[],[]]
     class Missing(Exception):code='NoSuchKey'
     storage.info.side_effect=[{},Missing(),Missing()]
     storage.download.side_effect=[b'not an image',image_bytes()]
     monkeypatch.setattr('api.supabase_client.get_supabase_admin_client',lambda:client)
     async def stop_after_sweep(seconds):
-        if seconds==3600:raise asyncio.CancelledError()
+        if seconds >= 1:
+            assert seconds == 86400
+            raise asyncio.CancelledError()
     monkeypatch.setattr(media.asyncio,'sleep',stop_after_sweep)
     with pytest.raises(asyncio.CancelledError):await media.backfill_previews()
     assert storage.download.call_count==2
@@ -85,7 +87,8 @@ async def test_paged_preview_sweep_uses_bucket_local_inventory(monkeypatch):
     covers.info.return_value = {'id': 'new'}
 
     async def stop_after_sweep(seconds):
-        if seconds == 3600:
+        if seconds >= 1:
+            assert seconds == 86400
             raise asyncio.CancelledError()
 
     monkeypatch.setattr(media.asyncio, 'sleep', stop_after_sweep)
@@ -110,8 +113,8 @@ async def test_preview_listing_outage_pauses_without_transfers(monkeypatch):
     monkeypatch.setattr('api.supabase_client.get_supabase_admin_client', lambda: client)
 
     async def stop_after_sweep(seconds):
-        if seconds == 3600:
-            raise asyncio.CancelledError()
+        assert seconds == 3600
+        raise asyncio.CancelledError()
 
     monkeypatch.setattr(media.asyncio, 'sleep', stop_after_sweep)
     with pytest.raises(asyncio.CancelledError):

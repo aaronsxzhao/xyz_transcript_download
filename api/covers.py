@@ -260,6 +260,7 @@ async def backfill_covers():
     """Warm saved public artwork at low concurrency; never enumerate private files."""
     from api.supabase_client import get_supabase_admin_client
     while True:
+        delay = 600
         try:
             client = get_supabase_admin_client() if USE_SUPABASE else None
             if client:
@@ -286,9 +287,11 @@ async def backfill_covers():
                                 await asyncio.sleep(.05)
                         if len(rows) < 100: break
                         offset += len(rows)
+                # A reader can still fetch and persist new covers on demand.
+                delay = 3600
         except asyncio.CancelledError:
             raise
         except Exception:
             import logging
             logging.getLogger(__name__).warning('Public artwork sweep paused; retrying later')
-        await asyncio.sleep(600)
+        await asyncio.sleep(delay)

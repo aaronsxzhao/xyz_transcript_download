@@ -70,16 +70,18 @@ def save_job(job, *, create=False):
     save_jobs([job], create=create)
 
 
-def restore_jobs():
+def restore_jobs(*, active_only=False):
     if not USE_SUPABASE:
         return []
     provider = client()
     def query():
         return provider.table('processing_jobs').select('id,payload')
-    recent = query().order('updated_at', desc=True).order('id').limit(500).execute().data
-    restored = {row['id']: row['payload'] for row in recent}
-    if len(recent) < 500:
-        return list(restored.values())
+    restored = {}
+    if not active_only:
+        recent = query().order('updated_at', desc=True).order('id').limit(500).execute().data
+        restored = {row['id']: row['payload'] for row in recent}
+        if len(recent) < 500:
+            return list(restored.values())
     # Keep history bounded, but never let newer completed jobs hide an older
     # interrupted task from startup reconciliation. Read before marking failures
     # so those writes cannot move records between these ordered pages.

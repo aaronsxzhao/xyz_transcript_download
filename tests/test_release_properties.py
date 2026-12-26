@@ -301,13 +301,16 @@ def test_recovery_eventually_reaches_every_active_id_without_a_second_full_scan(
 
     store.recovery_records.side_effect = already_running
     monkeypatch.setattr('config.USE_SUPABASE', True)
-    monkeypatch.setattr('api.job_persistence.restore_jobs', lambda: [])
+    restore = Mock(return_value=[])
+    monkeypatch.setattr('api.job_persistence.restore_jobs', restore)
     monkeypatch.setattr('api.supabase_client.get_supabase_admin_client', lambda: client)
     monkeypatch.setattr(processing, 'jobs', {})
     worker = Worker(store=store)
     try:
         for _ in range(4):
             worker.adopt()
+        assert restore.call_count == 4
+        assert all(call.kwargs == {'active_only': True} for call in restore.call_args_list)
         assert [q.args for q in query.gt.call_args_list] == [('id', '0499'), ('id', '0999')]
         assert [key[1] for group in seen[:3] for key in group] == [row['id'] for row in tasks]
         assert seen[3] == seen[0] and page.call_count == 4

@@ -41,6 +41,30 @@ def test_restore_keeps_recent_history_and_every_older_active_job(monkeypatch, ol
         assert any(r.url.params.get('offset') == '500' for r in requests)
 
 
+@pytest.mark.parametrize('count', [0, 501])
+def test_idle_recovery_filters_history_on_server_even_on_first_page(monkeypatch, count):
+    offsets = []
+
+    def serve(request):
+        params = request.url.params
+        assert params['payload->>status'] == 'not.in.(completed,failed,cancelled)'
+        start = int(params.get('offset', 0))
+        offsets.append(start)
+        assert int(params['limit']) == 500
+        return httpx.Response(200, json=[
+            {'id': str(i), 'payload': {'job_id': str(i), 'status': 'cancelling'}}
+            for i in range(start, min(start + 500, count))
+        ])
+
+    with httpx.Client(transport=httpx.MockTransport(serve)) as http:
+        provider = SyncPostgrestClient('https://fixture.test/rest/v1', http_client=http)
+        monkeypatch.setattr(job_persistence, 'USE_SUPABASE', True)
+        monkeypatch.setattr(job_persistence, 'client', lambda: SimpleNamespace(table=provider.from_))
+        jobs = job_persistence.restore_jobs(active_only=True)
+    assert [job['job_id'] for job in jobs] == [str(i) for i in range(count)]
+    assert offsets == ([0, 500] if count else [0])
+
+
 def test_local_restore_makes_no_cloud_request(monkeypatch):
     monkeypatch.setattr(job_persistence, 'USE_SUPABASE', False)
     monkeypatch.setattr(job_persistence, 'client', lambda: pytest.fail('Local mode must not query cloud jobs'))

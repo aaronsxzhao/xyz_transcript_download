@@ -13,8 +13,12 @@ source bytes/request, endpoint, model, execution options and actual prompts;
 credentials are excluded. Failed/malformed responses are not checkpointed.
 Completed transcripts and notes are retained independently of temporary caches.
 
-Workers renew a 90-second lease every three seconds. When the dispatcher has
-no active work, consecutive poll failures increase its retry delay from three
+Workers renew a 90-second lease every three seconds. A successful cloud enqueue
+wakes the embedded worker in the same process. When idle, it checks every 15
+seconds for cross-process admissions and expired leases. The standalone worker
+still polls every three seconds. Claims always check the deployment drain.
+Idle recovery skips completed podcast history unless local work needs reconciliation.
+Consecutive idle poll failures increase the retry delay from three
 seconds to at most one minute. A successful poll resets the delay. Failed polls
 never refresh the health timestamp. A killed worker's task is
 reclaimed after lease expiry, reusing completed chunks. In-flight requests without

@@ -258,6 +258,7 @@ async def backfill_previews():
     """Low-concurrency, restart-safe migration of existing private media."""
     from api.supabase_client import get_supabase_admin_client
     while True:
+        delay = 3600
         try:
             client = get_supabase_admin_client() if USE_SUPABASE else None
             for folder in ('screenshots', 'thumbnails'):
@@ -301,9 +302,13 @@ async def backfill_previews():
                             except OSError:
                                 continue
                             await asyncio.sleep(.15)
+            # Uploads and reader requests also populate previews immediately.
+            # Repeat the full cloud inventory daily, retry interrupted scans hourly.
+            if client:
+                delay = 86400
         except asyncio.CancelledError:
             raise
         except Exception:
             import logging
             logging.getLogger(__name__).warning('Preview backfill paused; retrying in the next sweep')
-        await asyncio.sleep(3600)
+        await asyncio.sleep(delay)

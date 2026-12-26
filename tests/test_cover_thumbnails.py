@@ -1,12 +1,32 @@
 """Public covers persist across restarts without widening private media access."""
 import asyncio
 import io
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 from fastapi import HTTPException
 from PIL import Image
 from api import covers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('outage,delay', [(False, 3600), (True, 600)])
+async def test_cover_inventory_interval_and_failure_retry(monkeypatch, outage, delay):
+    client = Mock()
+    query = client.table.return_value.select.return_value
+    query.eq.return_value = query
+    execute = query.order.return_value.range.return_value.execute
+    execute.return_value.data = []
+    if outage:
+        execute.side_effect = TimeoutError()
+    monkeypatch.setattr(covers, 'USE_SUPABASE', True)
+    monkeypatch.setattr('api.supabase_client.get_supabase_admin_client', lambda: client)
+    sleep = AsyncMock(side_effect=asyncio.CancelledError())
+    monkeypatch.setattr(covers.asyncio, 'sleep', sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await covers.backfill_covers()
+    sleep.assert_awaited_once_with(delay)
+    assert execute.call_count == (1 if outage else 3)
 
 
 def image():
