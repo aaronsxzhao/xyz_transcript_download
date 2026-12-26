@@ -4,6 +4,14 @@ on:
     - cron: '20 19 * * 0'
   workflow_dispatch:
     inputs:
+      remove_archives:
+        description: I am authorized to remove all reviewed full archives instead of creating a backup
+        type: boolean
+        default: false
+      archive_inventory_sha256:
+        description: Exact approved full archive inventory SHA-256 (removal only)
+        type: string
+        required: false
       recover_images:
         description: Restore missing frames from original sources
         type: boolean
@@ -38,10 +46,17 @@ jobs:
           chmod 600 ~/.oci/key.pem
           printf '[DEFAULT]\nuser=%s\nfingerprint=%s\ntenancy=%s\nregion=us-ashburn-1\nkey_file=~/.oci/key.pem\n' "$OCI_CLI_USER" "$OCI_CLI_FINGERPRINT" "$OCI_CLI_TENANCY" > ~/.oci/config
       - name: Back up and verify private application data and media
+        if: ${{ !inputs.remove_archives && !inputs.archive_inventory_sha256 }}
+        run: python scripts/backup_application.py
+      - name: Remove only the explicitly reviewed full archives
+        if: inputs.remove_archives || inputs.archive_inventory_sha256
+        env:
+          CONFIRM_REMOVAL: ${{ github.event_name == 'workflow_dispatch' && inputs.remove_archives && !inputs.recover_images }}
+          ARCHIVE_INVENTORY_SHA256: ${{ inputs.archive_inventory_sha256 }}
         run: python scripts/backup_application.py
   recover:
     needs: backup
-    if: github.ref == 'refs/heads/main' && inputs.recover_images == true
+    if: github.ref == 'refs/heads/main' && inputs.recover_images == true && !inputs.remove_archives && !inputs.archive_inventory_sha256
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
