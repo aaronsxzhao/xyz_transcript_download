@@ -133,6 +133,7 @@ class Worker:
     def loop(self):
         last_adopt=0
         last_prune=0
+        idle_failures = 0
         while not self.stop_event.is_set():
             try:
                 now=time.monotonic()
@@ -170,9 +171,13 @@ class Worker:
                     future=self.pool.submit(self.run,row,execution)
                     self.active[row['id']]=(future,execution)
                 self.last_poll=time.monotonic()
+                idle_failures = 0
             except Exception as error:
                 logger.warning('Durable dispatcher temporarily unavailable: %s',type(error).__name__)
-            self.stop_event.wait(3)
+                # A sustained outage must not slow heartbeats for active leases.
+                idle_failures = 0 if self.active else min(idle_failures + 1, 6)
+            delay = min(60, 3 * 2 ** max(0, idle_failures - 1))
+            self.stop_event.wait(delay)
 
     def run(self,row,execution):
         execution.attempt = row.get('attempts')

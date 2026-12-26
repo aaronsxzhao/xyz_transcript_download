@@ -236,6 +236,24 @@ async def load_preview(folder: str, filename: str, storage=None) -> bytes:
     return result
 
 
+async def _preview_inventory(storage) -> set[str]:
+    # Names are relative to previews/. Discard the inventory after each bucket.
+    names = set()
+    offset = 0
+    while True:
+        page = await asyncio.to_thread(storage.list, 'previews', {
+            'limit': 100, 'offset': offset, 'sortBy': {'column': 'name', 'order': 'asc'},
+        })
+        if not isinstance(page, list):
+            raise RuntimeError('Invalid preview listing')
+        for item in page:
+            if item.get('id') and item['name'].endswith('.webp'):
+                names.add(item['name'])
+        if len(page) < 100:
+            return names
+        offset += len(page)
+
+
 async def backfill_previews():
     """Low-concurrency, restart-safe migration of existing private media."""
     from api.supabase_client import get_supabase_admin_client
@@ -250,12 +268,16 @@ async def backfill_previews():
                         objects = await asyncio.to_thread(storage.list, '', {'limit': 100, 'offset': offset, 'sortBy': {'column': 'name', 'order': 'asc'}})
                         if not objects:
                             break
+                        if offset == 0:
+                            previews = await _preview_inventory(storage)
                         for item in objects:
                             filename = item.get('name', '')
                             if not re.fullmatch(r'[a-zA-Z0-9_.-]+\.(jpg|jpeg|png|webp)', filename):
                                 continue
+                            if filename + '.webp' in previews:
+                                continue
                             try:
-                                # info avoids transferring existing preview bytes on every sweep.
+                                # Confirm a miss before downloading: uploads can race the listing.
                                 await asyncio.to_thread(storage.info, preview_name(filename))
                             except Exception as error:
                                 if not _missing_object(error):

@@ -13,7 +13,10 @@ source bytes/request, endpoint, model, execution options and actual prompts;
 credentials are excluded. Failed/malformed responses are not checkpointed.
 Completed transcripts and notes are retained independently of temporary caches.
 
-Workers renew a 90-second lease every three seconds. A killed worker's task is
+Workers renew a 90-second lease every three seconds. When the dispatcher has
+no active work, consecutive poll failures increase its retry delay from three
+seconds to at most one minute. A successful poll resets the delay. Failed polls
+never refresh the health timestamp. A killed worker's task is
 reclaimed after lease expiry, reusing completed chunks. In-flight requests without
 a completed checkpoint can repeat and incur another provider charge. Three
 unplanned interruptions require manual Retry; planned pauses do not consume that

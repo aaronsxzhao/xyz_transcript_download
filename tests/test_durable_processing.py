@@ -293,3 +293,37 @@ def test_adoption_does_not_finalize_cancellation_owned_by_live_workers(store, mo
     db.update_task.assert_not_called()
     assert store.latest('alice','video','video')['state']=='running'
     assert job.status=='cancelling'
+
+
+@pytest.mark.parametrize('active', [False, True])
+def test_dispatcher_backs_off_only_on_consecutive_idle_failures(active, monkeypatch):
+    from api.worker import Worker
+    store = Mock()
+    store.control.side_effect = [RuntimeError('402')] * 7 + [None, RuntimeError('402')]
+    store.claim.return_value = None
+    worker = Worker(store=store)
+    worker.adopt = Mock()
+    if active:
+        future = Mock()
+        future.done.return_value = False
+        worker.active['job'] = (future, Mock())
+        store.heartbeat.return_value = {}
+    worker.last_poll = 0
+    delays = []
+
+    def observe(delay):
+        delays.append(delay)
+        if len(delays) <= 7:
+            assert worker.last_poll == 0
+        if len(delays) == 9:
+            worker.stop_event.set()
+
+    monkeypatch.setattr(worker.stop_event, 'wait', observe)
+    try:
+        worker.loop()
+        assert delays == ([3] * 9 if active else [3, 6, 12, 24, 48, 60, 60, 3, 3])
+        assert worker.last_poll > 0
+        assert store.heartbeat.call_count == int(active)
+        assert store.claim.call_count == 1
+    finally:
+        worker.stop()
