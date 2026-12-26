@@ -54,6 +54,8 @@ def quote_updates(source, rows, plan):
 
 
 def repair():
+    from scripts.github_backup import RepairBundle
+    bundle = RepairBundle()
     from api.supabase_db import SupabaseDatabase
     from dataclasses import asdict
     db = SupabaseDatabase()
@@ -83,7 +85,7 @@ def repair():
         if active:
             raise RuntimeError('Reported note has an active processing task')
         prefix = f"quote-repairs/{owner}/{eid}/{os.environ.get('GITHUB_RUN_ID', 'manual')}-{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}"
-        verified_upload(storage, prefix + '/before.json', {
+        verified_upload(bundle, prefix + '/before.json', {
             'summary': original, 'key_points': rows, 'source': asdict(source), 'plan': plan})
         if digest(asdict(db.get_transcript(owner, eid))) != digest(asdict(source)):
             raise RuntimeError('Source changed during repair')
@@ -105,7 +107,7 @@ def repair():
             raise RuntimeError('Summary or source changed during verification')
         verified_upload(storage, prefix + '/complete.json', {
             'summary_id': sid, 'quotes': len(after), 'source_hash': digest(asdict(source)),
-            'key_points_hash': digest(after), 'backup_path': prefix + '/before.json'})
+            'key_points_hash': digest(after)})
         report['repaired'] += len(updates)
     return report
 

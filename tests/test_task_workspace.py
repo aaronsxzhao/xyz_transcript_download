@@ -52,14 +52,18 @@ def backup_client(corrupt=False):
     return SimpleNamespace(table=Query,storage=storage),objects,queries
 
 
-def test_private_backup_is_streamed_read_back_and_checked_before_manifest_publish():
+def test_manual_backup_preserves_full_verified_zip_and_never_uploads_to_supabase(monkeypatch):
     from scripts import backup_application as backup
     client,objects,queries=backup_client()
+    from scripts import github_backup
+    bundles = []
+    monkeypatch.setattr(github_backup, 'recipient', lambda: None)
+    monkeypatch.setattr(github_backup, 'store', lambda path: bundles.append(path.read_bytes()))
     with patch('api.supabase_client.get_supabase_admin_client',return_value=client),patch('screenshot_extractor._iter_bucket_objects',return_value=[{'name':'frame.jpg','id':'object'},{'name':'previews','id':None,'metadata':None}]):
         report=backup.backup()
     assert report['verified']==1 and report['tables']==12 and report['records']==12 and report['media']==2
-    manifest=json.loads(next(value for key,value in objects.items() if key.endswith('.manifest.json')))
-    content=b''.join(objects[name] for name in manifest['parts'])
+    assert objects == {} and len(bundles) == 1
+    content = bundles[0]
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         assert archive.testzip() is None
         assert len(json.loads(archive.read('database/episodes.json')))==1
@@ -69,12 +73,17 @@ def test_private_backup_is_streamed_read_back_and_checked_before_manifest_publis
     assert ('episode_source_access','eid') in queries
 
 
-def test_corrupted_backup_never_publishes_a_verified_manifest():
+def test_missing_recipient_prevents_export_and_has_no_fallback(monkeypatch):
     from scripts import backup_application as backup
-    client,objects,_=backup_client(corrupt=True)
-    with patch('api.supabase_client.get_supabase_admin_client',return_value=client),patch('screenshot_extractor._iter_bucket_objects',return_value=[]):
-        with pytest.raises(RuntimeError,match='verification failed'):backup.backup()
-    assert not any(name.endswith('.manifest.json') for name in objects)
+    monkeypatch.setenv('GITHUB_REF','refs/heads/main')
+    monkeypatch.setenv('GITHUB_REPOSITORY','aaronsxzhao/xyz_transcript_download')
+    monkeypatch.setenv('GITHUB_EVENT_NAME','workflow_dispatch')
+    monkeypatch.setenv('CONFIRM_BACKUP','true')
+    monkeypatch.delenv('BACKUP_AGE_RECIPIENT',raising=False)
+    with patch('api.supabase_client.get_supabase_admin_client') as client:
+        with pytest.raises(KeyError):
+            backup.backup()
+        client.assert_not_called()
 
 
 def test_maintenance_selects_the_application_container_not_the_proxy(monkeypatch,capsys):
@@ -94,12 +103,9 @@ def test_maintenance_selects_the_application_container_not_the_proxy(monkeypatch
 
 
 def test_backup_refuses_a_public_destination_without_uploading_data():
-    from scripts import backup_application as backup
-    client,objects,_=backup_client()
-    client.storage.get_bucket=lambda _:{'public':True}
-    with patch('api.supabase_client.get_supabase_admin_client',return_value=client):
-        with pytest.raises(RuntimeError,match='private'):backup.backup()
-    assert objects=={}
+    from scripts import github_backup
+    with pytest.raises(RuntimeError, match='identity'):
+        github_backup.check_draft({'draft': False})
 
 
 def test_backup_child_runs_verification_and_emits_only_numeric_report(capsys):

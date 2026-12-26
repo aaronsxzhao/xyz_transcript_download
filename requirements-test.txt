@@ -9,3 +9,5 @@ faker==22.0.0
 PyYAML==6.0.3
 # Socket interception in local browser fixtures.
 playwright>=1.48
+
+-r requirements-maintenance.txt

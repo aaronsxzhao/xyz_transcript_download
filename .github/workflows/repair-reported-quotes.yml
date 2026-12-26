@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       confirm_authorized:
-        description: I have explicit authorization for this production repair and its scope
+        description: I have explicit authorization for this repair and a temporary encrypted GitHub backup
         type: boolean
         required: true
         default: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   restore:
@@ -18,12 +18,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     concurrency:
-      group: reported-reading-note-repairs
+      group: private-library-maintenance
       cancel-in-progress: false
     env:
       CONTAINER_INSTANCE_ID: ocid1.computecontainerinstance.oc1.iad.anuwcljrram2hqqaueqbs2y4opn3tm2jfpmx4a7gdsscygwyjgnac5vrqgta
     steps:
       - uses: actions/checkout@v4
+        with: {persist-credentials: false}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -34,11 +35,15 @@ jobs:
           OCI_CLI_TENANCY: ${{ secrets.OCI_TENANCY_OCID }}
           OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
         run: |
-          pip install oci-cli -r requirements-cloud.txt
+          pip install oci-cli -r requirements-cloud.txt -r requirements-maintenance.txt
           mkdir -p ~/.oci
           printf '%s\n' "$OCI_PRIVATE_KEY" > ~/.oci/key.pem
           chmod 600 ~/.oci/key.pem
           printf '[DEFAULT]\nuser=%s\nfingerprint=%s\ntenancy=%s\nregion=us-ashburn-1\nkey_file=~/.oci/key.pem\n' \
             "$OCI_CLI_USER" "$OCI_CLI_FINGERPRINT" "$OCI_CLI_TENANCY" > ~/.oci/config
       - name: Back up, restore reviewed quotes and verify unchanged notes
+        env:
+          CONFIRM_BACKUP: ${{ inputs.confirm_authorized }}
+          BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
+          BACKUP_GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/repair_reported_quotes.py

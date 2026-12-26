@@ -1,19 +1,22 @@
-name: Private backup and media recovery
+name: Private maintenance on request
 on:
-  schedule:
-    - cron: '20 19 * * 0'
   workflow_dispatch:
     inputs:
-      remove_archives:
-        description: I am authorized to remove all reviewed full archives instead of creating a backup
+      operation:
+        type: choice
+        description: Select one explicitly authorized maintenance action
+        options: [none, temporary_backup, remove_archives, remove_snapshots]
+        default: none
+      confirm_authorized:
+        description: I am authorized for the selected action and any requested frame recovery
         type: boolean
         default: false
       archive_inventory_sha256:
-        description: Exact approved full archive inventory SHA-256 (removal only)
+        description: Exact reviewed inventory SHA-256 (removal only)
         type: string
         required: false
       recover_images:
-        description: Restore missing frames from original sources
+        description: Also restore missing frames after verifying a temporary backup
         type: boolean
         default: false
 concurrency:
@@ -26,11 +29,14 @@ permissions:
 
 jobs:
   backup:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.confirm_authorized && inputs.operation != 'none'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with: {persist-credentials: false}
       - uses: actions/setup-python@v5
         with: {python-version: '3.11'}
       - name: Configure maintenance client
@@ -40,23 +46,28 @@ jobs:
           OCI_CLI_TENANCY: ${{ secrets.OCI_TENANCY_OCID }}
           OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
         run: |
-          pip install oci-cli -r requirements-cloud.txt
+          pip install oci-cli -r requirements-cloud.txt -r requirements-maintenance.txt
           mkdir -p ~/.oci
           printf '%s\n' "$OCI_PRIVATE_KEY" > ~/.oci/key.pem
           chmod 600 ~/.oci/key.pem
           printf '[DEFAULT]\nuser=%s\nfingerprint=%s\ntenancy=%s\nregion=us-ashburn-1\nkey_file=~/.oci/key.pem\n' "$OCI_CLI_USER" "$OCI_CLI_FINGERPRINT" "$OCI_CLI_TENANCY" > ~/.oci/config
-      - name: Back up and verify private application data and media
-        if: ${{ !inputs.remove_archives && !inputs.archive_inventory_sha256 }}
-        run: python scripts/backup_application.py
-      - name: Remove only the explicitly reviewed full archives
-        if: inputs.remove_archives || inputs.archive_inventory_sha256
+      - name: Verify one encrypted temporary backup on GitHub
+        if: inputs.operation == 'temporary_backup' && !inputs.archive_inventory_sha256
         env:
-          CONFIRM_REMOVAL: ${{ github.event_name == 'workflow_dispatch' && inputs.remove_archives && !inputs.recover_images }}
+          CONFIRM_BACKUP: ${{ inputs.confirm_authorized }}
+          BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
+          BACKUP_GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/backup_application.py
+      - name: Remove only the approved legacy inventory
+        if: inputs.operation != 'temporary_backup' || inputs.archive_inventory_sha256
+        env:
+          CONFIRM_REMOVAL: ${{ (inputs.operation == 'remove_archives' || inputs.operation == 'remove_snapshots') && !inputs.recover_images }}
+          REMOVAL_SCOPE: ${{ inputs.operation == 'remove_snapshots' && 'snapshots' || 'archives' }}
           ARCHIVE_INVENTORY_SHA256: ${{ inputs.archive_inventory_sha256 }}
         run: python scripts/backup_application.py
   recover:
     needs: backup
-    if: github.ref == 'refs/heads/main' && inputs.recover_images == true && !inputs.remove_archives && !inputs.archive_inventory_sha256
+    if: github.ref == 'refs/heads/main' && inputs.operation == 'temporary_backup' && inputs.recover_images == true && !inputs.archive_inventory_sha256
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -70,6 +81,7 @@ jobs:
       REPAIR_PLATFORMS: youtube,bilibili
     steps:
       - uses: actions/checkout@v4
+        with: {persist-credentials: false}
       - uses: actions/setup-python@v5
         with: {python-version: '3.11'}
       - uses: actions/setup-node@v4

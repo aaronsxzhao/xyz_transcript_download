@@ -1,7 +1,7 @@
 """One-time, backed-up repair of the two explicitly reported reading notes.
 
 Generate from saved transcripts only. Private source, old/new notes and provenance
-stay in application-backups; CI receives numeric diagnostics, never source text.
+are encrypted for GitHub. Only small completion receipts go to Storage.
 No audio download, retranscription, account settings or notifications are changed.
 """
 import contextlib
@@ -16,6 +16,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from source_coverage import EDITORIAL_VERSION
+from scripts.github_backup import RepairBundle
 
 TARGETS = ((138, "6ad6a22b336a696d21590ba6"), (137, "6ad0a61f0e4e410a05bd5f13"))
 BUCKET = "application-backups"
@@ -37,12 +38,14 @@ def note_content(note):
 
 def verified_upload(storage, path, value, metadata=None):
     content = encoded(value)
-    options = {"content-type": "application/json", "upsert": "false"}
-    if metadata is not None:
-        options["metadata"] = metadata
-    storage.upload(path, content, file_options=options)
+    if isinstance(storage, RepairBundle):
+        storage.add(path, content, metadata)
+        return
+    if not path.endswith('/complete.json') or metadata is not None:
+        raise RuntimeError('Only repair completion receipts belong in Storage')
+    storage.upload(path, content, file_options={"content-type": "application/json", "upsert": "false"})
     if storage.download(path) != content:
-        raise RuntimeError("Private repair backup verification failed")
+        raise RuntimeError("Repair receipt verification failed")
 
 
 def archive_audit_failure(storage, path, error):
@@ -87,6 +90,7 @@ def repair():
     if public:
         raise RuntimeError("Repair backup bucket must be private")
     storage = db.client.storage.from_(BUCKET)
+    bundle = RepairBundle()
     report = {"operation": "coverage_repair", "editorial_version": EDITORIAL_VERSION, "repaired": 0, "already_repaired": 0, "source_unchanged": 0, "source_characters": 0, "source_segments": 0, "reading_points": 0}
     for summary_id, episode_id in TARGETS:
         rows = db.client.table("summaries").select("user_id").eq("id", summary_id).eq("episode_id", episode_id).execute().data
@@ -119,7 +123,7 @@ def repair():
         attempt = os.environ.get("GITHUB_RUN_ID", "manual") + "-" + os.environ.get("GITHUB_RUN_ATTEMPT", "1")
         backup_path = prefix + f"/{attempt}-before.json"
         _PHASE = 2
-        verified_upload(storage, backup_path, {"source": asdict(source), "summary": asdict(original), "source_hash": source_hash})
+        verified_upload(bundle, backup_path, {"source": asdict(source), "summary": asdict(original), "source_hash": source_hash})
         settings = resolve_llm_settings(get_user_settings(owner))
         engine = Summarizer(**settings)
         transcript = Transcript(source.episode_id, source.language, source.duration, source.text,
@@ -129,7 +133,7 @@ def repair():
             candidate = engine.summarize(transcript, episode_title=original.title, existing_topics=original.topics)
         except Exception as error:
             try:
-                archive_audit_failure(storage, prefix + f"/{attempt}-audit-failure.json", error)
+                archive_audit_failure(bundle, prefix + f"/{attempt}-audit-failure.json", error)
             except Exception:
                 pass  # Keep the original generation error and existing note.
             raise
@@ -137,7 +141,7 @@ def repair():
             raise RuntimeError("Source-reviewed generation did not complete")
         candidate_content = note_content(candidate)
         _PHASE = 4
-        verified_upload(storage, prefix + f"/{attempt}-candidate.json", {
+        verified_upload(bundle, prefix + f"/{attempt}-candidate.json", {
             "summary": candidate_content, "source_hash": source_hash, "editorial_version": EDITORIAL_VERSION,
             "source_revision": os.environ.get("GITHUB_SHA", "manual"), "model": engine.model})
         # Never overwrite an intervening edit or a changed source.
@@ -158,7 +162,7 @@ def repair():
             raise RuntimeError("Reviewed note readback failed; private backup retained")
         _PHASE = 8
         verified_upload(storage, prefix + "/complete.json", {
-            "source_hash": source_hash, "note_hash": digest(saved), "backup_path": backup_path,
+            "source_hash": source_hash, "note_hash": digest(saved),
             "editorial_version": EDITORIAL_VERSION, "source_revision": os.environ.get("GITHUB_SHA", "manual")})
         report["repaired"] += 1
         report["source_unchanged"] += 1
