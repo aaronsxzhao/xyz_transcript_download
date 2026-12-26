@@ -30,6 +30,8 @@ def original_suffix(markdown):
 
 
 def repair():
+    from scripts.github_backup import RepairBundle
+    bundle = RepairBundle()
     from api.supabase_client import get_supabase_admin_client
     from api.user_settings import get_user_settings
     from api.llm_settings import resolve_llm_settings
@@ -59,7 +61,7 @@ def repair():
             report['already_repaired']+=1;continue
         original=task['markdown'];source_hash=digest(transcript)
         attempt=os.environ.get('GITHUB_RUN_ID','manual')+'-'+os.environ.get('GITHUB_RUN_ATTEMPT','1')
-        verified_upload(storage,prefix+'/'+attempt+'-before.json',{'task':task,'source_hash':source_hash})
+        verified_upload(bundle,prefix+'/'+attempt+'-before.json',{'task':task,'source_hash':source_hash})
         preferences=get_user_settings(owner)
         settings=resolve_llm_settings(preferences)
         engine=NoteSummarizer(**settings)
@@ -75,7 +77,7 @@ def repair():
             for retry in range(2):
                 if not language_mismatch(source,candidate) or language_report.get('provider_error_type'):
                     break
-                verified_upload(storage,prefix+'/'+attempt+f'-partial-{retry}.json',{'markdown':candidate,'source_hash':source_hash,'checks':language_report})
+                verified_upload(bundle,prefix+'/'+attempt+f'-partial-{retry}.json',{'markdown':candidate,'source_hash':source_hash,'checks':language_report})
                 candidate=engine._finish_presentation(candidate,task['title'],'toc' in task.get('formats',[]),source,language_budget=120,language_report=language_report)
         finally:
             engine.client.close()
@@ -88,7 +90,7 @@ def repair():
         if any(block not in candidate for block in _verbatim_blocks(body)):
             raise RuntimeError('Repair changed a source quotation or code block')
         if suffix: candidate=candidate.rstrip('\r\n')+'\n\n'+suffix
-        verified_upload(storage,prefix+'/'+attempt+'-candidate.json',{'markdown':candidate,'source_hash':source_hash})
+        verified_upload(bundle,prefix+'/'+attempt+'-candidate.json',{'markdown':candidate,'source_hash':source_hash})
         current=client.table('video_tasks').select('markdown,transcript_json,status').eq('id',ident).eq('user_id',owner).single().execute().data
         current_source=current.get('transcript_json') or '{}'
         if isinstance(current_source,str): current_source=json.loads(current_source)
@@ -102,7 +104,7 @@ def repair():
         if isinstance(stored_source,str): stored_source=json.loads(stored_source)
         if saved['markdown']!=candidate or digest(stored_source)!=source_hash:
             raise RuntimeError('Repair readback failed; private backup retained')
-        verified_upload(storage,prefix+'/complete.json',{'source_hash':source_hash,'note_hash':digest(candidate),'before':prefix+'/'+attempt+'-before.json','revision':os.environ.get('GITHUB_SHA','manual')})
+        verified_upload(storage,prefix+'/complete.json',{'source_hash':source_hash,'note_hash':digest(candidate),'revision':os.environ.get('GITHUB_SHA','manual')})
         report['repaired']+=1;report['source_unchanged']+=1
     return report
 

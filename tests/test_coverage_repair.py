@@ -26,7 +26,13 @@ def test_repair_preserves_sources_and_requires_verified_backup_before_replacing(
         order.append("backup" if path.endswith("before.json") else "stage")
         if failure == "backup": raise RuntimeError("backup unavailable")
         objects[path] = content
-    storage.upload.side_effect = upload
+    monkeypatch.setattr('scripts.github_backup.RepairBundle.add',
+                        lambda self, path, content, metadata=None: upload(path, content))
+    def receipt(path, content, **kwargs):
+        assert path.endswith('/complete.json')
+        assert not any(key in json.loads(content) for key in ('source', 'summary', 'task', 'markdown'))
+        upload(path, content, **kwargs)
+    storage.upload.side_effect = receipt
     storage.download.side_effect = lambda path: objects[path]
     db = Mock()
     db.client.storage.get_bucket.return_value = {"public": failure == "public"}
@@ -85,13 +91,12 @@ def test_raw_audit_failure_stays_in_verified_private_storage():
     from source_coverage import _audit_error
     response = {"edits": [{"field": "point:0", "text": "private draft", "source_ids": ["S1-S3"]}]}
     error = _audit_error("ungrounded_edit", response, allowed_units=["S1", "S2", "S3"])
-    storage = Mock()
-    objects = {}
-    storage.upload.side_effect = lambda path, content, **kwargs: objects.update({path: content})
-    storage.download.side_effect = lambda path: objects[path]
-    recovery.archive_audit_failure(storage, "private/failure.json", error)
-    assert json.loads(objects["private/failure.json"])["response"] == response
-    metadata = storage.upload.call_args.kwargs["file_options"]["metadata"]
+    from scripts.github_backup import RepairBundle
+    bundle = RepairBundle()
+    with patch.object(bundle, 'add') as add:
+        recovery.archive_audit_failure(bundle, "private/failure.json", error)
+    path, data, metadata = add.call_args.args
+    assert path == 'private/failure.json' and json.loads(data)["response"] == response
     assert metadata["reference_shapes"][0]["source_ids"] == ["S1-S3"]
     assert "private draft" not in json.dumps(metadata)
     assert metadata["response_structure"]["keys"] == ["edits"]

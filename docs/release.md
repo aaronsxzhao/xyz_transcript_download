@@ -54,8 +54,38 @@ succeed. `partial`, `unavailable`, `conflict` and `failed` require investigation
 A conflict means the guarded update matched no row. Preserve concurrent edits.
 Do not automatically retry a batch.
 
-Private weekly backups continue independently. Restoring missing images needs
-the explicit recovery option and a verified backup. Keep private recovery journals
-and backups outside public artifacts. For monitoring see [repository operations](../.github/workflows/repository-operations.yml).
+For monitoring see [repository operations](../.github/workflows/repository-operations.yml).
 A scheduling gap measures time between actual test starts, independently of the
 test result. A closed incident or successful dispatch alone cannot prove recovery.
+
+## Temporary recovery data
+
+There is no scheduled backup. The [manual maintenance workflow](../.github/workflows/backup-and-recovery.yml)
+defaults to no action. Never publish a backup, attach it to a public build, or upload
+an archive to Supabase. Keep each user's pending saves, checkpoints and saved versions.
+They support live recovery and do not participate in backup rotation.
+
+- Run `temporary_backup` on `main` only with authorization. Image recovery also
+  requires its own option and a verified backup. The same single recovery slot
+  covers authorized repairs of notes, quotes and coverage. Each new repair bundle
+  includes previous steps in that run. Only completion markers stay in Storage.
+- Before the first authorized backup, keep the private age identity offline under
+  owner control. Configure only its `age1…` public recipient as the repository
+  variable `BACKUP_AGE_RECIPIENT`. Missing configuration stops the backup or repair.
+  Never put the private identity in a workflow, repository, or log.
+- The workflow encrypts the ZIP locally with age and uploads only ciphertext
+  to the automation-owned unpublished draft `xyz-private-temporary`. Never publish
+  this draft. GitHub users with repository write access can see drafts.
+  To verify recovery on an authorized private machine, compare the download's
+  SHA-256 with the filename, decrypt with `age -d -i <identity> -o recovered.zip <download>`,
+  and check the ZIP before any separately authorized restore.
+- Every replacement reads back the encrypted file and checks its SHA-256
+  before deleting older managed assets. A [daily check](../.github/workflows/prune-temporary-backups.yml)
+  at 20:17 UTC also keeps only the newest verified copy. Zero or one copy needs
+  no change. A changed draft, a partial upload or failed verification stops
+  cleanup for inspection. Never remove unrelated assets or the last known good copy.
+- For existing Supabase archives or pre-repair snapshots, use `remove_archives`
+  or `remove_snapshots` only after reviewing that exact inventory and obtaining
+  deletion authorization. Supply the SHA-256 of its sorted lines, each UTF-8
+  `name|id|size|eTag` followed by LF. A changed inventory requires review.
+  This action skips backup creation, recovery and GitHub release operations.

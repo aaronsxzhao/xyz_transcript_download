@@ -1,8 +1,4 @@
-"""Private, verified application-data and generated-media backups.
-
-Never uploads private data as CI artifacts. The isolated child emits numeric
-verification diagnostics only; archive data stays in the private storage bucket.
-"""
+"""Manual temporary GitHub backup or digest-bound cleanup of legacy Storage files."""
 import contextlib
 import io
 import json
@@ -40,14 +36,13 @@ def rows(client, table):
 
 
 def backup():
+    from scripts import github_backup
+    github_backup.recipient()  # Fail before exporting any data if no owner key was supplied.
     from api.supabase_client import get_supabase_admin_client
     from screenshot_extractor import _iter_bucket_objects
     client = get_supabase_admin_client()
     global _PHASE
     _PHASE = 1
-    bucket = client.storage.get_bucket(BUCKET)
-    if (bucket.get('public',False) if isinstance(bucket,dict) else getattr(bucket,'public',False)):
-        raise RuntimeError('Backup bucket must be private')
     counts = {}; media = 0
     with tempfile.TemporaryDirectory() as directory:
         archive_path = Path(directory)/'backup.zip'
@@ -72,41 +67,60 @@ def backup():
             archive.writestr('manifest.json',json.dumps({'format':2,'tables':counts,'media':media,
                 'created_at':datetime.now(timezone.utc).isoformat(),'source_revision':os.getenv('GITHUB_SHA','manual')}))
         _PHASE = 3
-        name = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+os.getenv('GITHUB_RUN_ID','manual')+'.zip'
-        parts = []; checksums = []
-        # Keep archive creation, upload and verification bounded in memory.
-        with archive_path.open('rb') as source:
-            while chunk := source.read(8*1024*1024):
-                part = name+f'.part{len(parts):04d}'
-                client.storage.from_(BUCKET).upload(part,chunk,file_options={'content-type':'application/octet-stream','upsert':'false'})
-                parts.append(part); checksums.append(hashlib.sha256(chunk).hexdigest())
-        _PHASE = 4
-        restored_path = Path(directory)/'restored.zip'
-        with restored_path.open('wb') as restored:
-            for part, expected in zip(parts,checksums):
-                chunk = client.storage.from_(BUCKET).download(part)
-                if hashlib.sha256(chunk).hexdigest()!=expected: raise RuntimeError('Part verification failed')
-                restored.write(chunk)
-        with zipfile.ZipFile(restored_path) as check:
+        with zipfile.ZipFile(archive_path) as check:
             if check.testzip() or json.loads(check.read('manifest.json'))['tables']!=counts:
                 raise RuntimeError('Archive verification failed')
             for table,count in counts.items():
                 if len(json.loads(check.read(f'database/{table}.json')))!=count:
                     raise RuntimeError('Record count verification failed')
-        client.storage.from_(BUCKET).upload(name+'.manifest.json',json.dumps({'format':2,'parts':parts,'sha256':checksums,'tables':counts,'media':media}).encode(),file_options={'content-type':'application/json','upsert':'false'})
+        _PHASE = 4
+        github_backup.store(archive_path)
     return {'operation':'backup','verified':1,'tables':len(counts),'records':sum(counts.values()),'media':media}
 
 
 _ARCHIVE = re.compile(r'[0-9]{8}T[0-9]{6}Z-[0-9]+\.zip\.(?:manifest\.json|part[0-9]{4})')
 
 
-def archive_inventory(client):
+_SNAPSHOT = re.compile(
+    r'(?:(?:reading-repairs|note-presentation-repairs)/[^/]+/[^/]+/[^/]+/[0-9]+-[0-9]+-before\.json'
+    r'|quote-repairs/[^/]+/[^/]+/[0-9]+-[0-9]+/before\.json)'
+)
+
+
+def repair_snapshots(client):
+    # Traverse only the three known repair namespaces. Never inspect pending saves.
+    bucket = client.storage.from_(BUCKET)
+    folders = ['reading-repairs', 'note-presentation-repairs', 'quote-repairs']
+    while folders:
+        prefix = folders.pop()
+        seen = set()
+        while True:
+            page = bucket.list(prefix, {'limit': 100, 'offset': len(seen),
+                                        'sortBy': {'column': 'name', 'order': 'asc'}})
+            if not isinstance(page, list):
+                raise RuntimeError('Incomplete snapshot listing')
+            for item in page:
+                name = item['name']
+                if not name or name in seen or '/' in name or name in ('.', '..'):
+                    raise RuntimeError('Inconsistent snapshot listing')
+                seen.add(name)
+                key = f'{prefix}/{name}'
+                if item['id'] is None:
+                    if key.count('/') <= 3:
+                        folders.append(key)
+                elif _SNAPSHOT.fullmatch(key):
+                    yield {**item, 'name': key}
+            if len(page) < 100:
+                break
+
+
+def archive_inventory(client, snapshots=False):
     from screenshot_extractor import _iter_bucket_objects
 
     files = {}
-    for item in _iter_bucket_objects(client, BUCKET):
+    for item in (repair_snapshots(client) if snapshots else _iter_bucket_objects(client, BUCKET)):
         name = item['name']
-        if not _ARCHIVE.fullmatch(name) or item['id'] is None:
+        if not (_SNAPSHOT if snapshots else _ARCHIVE).fullmatch(name) or item['id'] is None:
             continue
         meta = item['metadata']
         if name in files or not item['id'] or not meta['eTag'] or int(meta['size']) <= 0:
@@ -128,12 +142,16 @@ def remove_reviewed():
     bucket = next(b for b in client.storage.list_buckets() if b.id == BUCKET)
     if bucket.public is not False:
         raise RuntimeError('Backup bucket must be private')
-    names, digest = archive_inventory(client)
+    scope = os.getenv('REMOVAL_SCOPE', 'archives')
+    if scope not in ('archives', 'snapshots'):
+        raise RuntimeError('Invalid removal scope')
+    snapshots = scope == 'snapshots'
+    names, digest = archive_inventory(client, snapshots)
     if not names or len(names) > 1000 or digest != approved:
         raise RuntimeError('Archive inventory does not match approval')
     # One bounded request. Do not retry a partial delete with a stale approval.
     removed = client.storage.from_(BUCKET).remove(names)
-    remaining, _ = archive_inventory(client)
+    remaining, _ = archive_inventory(client, snapshots)
     if remaining or sorted(item['name'] for item in removed) != names:
         raise RuntimeError('Archive removal verification failed')
     return {'operation': 'backup', 'removed': len(names), 'verified': 1}

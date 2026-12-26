@@ -222,7 +222,13 @@ def test_release_is_separate_from_data_maintenance():
         for job in workflow["jobs"].values():
             assert job["if"] == "github.ref == 'refs/heads/main' && inputs.confirm_authorized == true"
     backup = yaml.safe_load((ROOT / "backup-and-recovery.yml").read_text())
-    assert set(backup[True]) == {"schedule", "workflow_dispatch"}
+    assert set(backup[True]) == {"workflow_dispatch"}
+    assert "inputs.confirm_authorized" in backup["jobs"]["backup"]["if"]
+    prune = yaml.safe_load((ROOT / "prune-temporary-backups.yml").read_text())
+    assert set(prune[True]) == {"schedule", "workflow_dispatch"}
+    assert list(prune["jobs"]) == ["prune"]
+    assert "secrets." not in str(prune)
+    assert "backup_application" not in str(prune)
     assert "inputs.recover_images == true" in backup["jobs"]["recover"]["if"]
 
 

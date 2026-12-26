@@ -56,7 +56,13 @@ def test_private_backup_precedes_guarded_quote_only_updates(monkeypatch, failure
         order.append('backup' if path.endswith('before.json') else 'receipt')
         if failure == 'backup': raise RuntimeError('Backup unavailable')
         objects[path] = content
-    storage.upload.side_effect = upload
+    monkeypatch.setattr('scripts.github_backup.RepairBundle.add',
+                        lambda self, path, content, metadata=None: upload(path, content))
+    def receipt(path, content, **kwargs):
+        assert path.endswith('/complete.json')
+        assert not any(key in json.loads(content) for key in ('source', 'summary', 'task', 'markdown'))
+        upload(path, content, **kwargs)
+    storage.upload.side_effect = receipt
     storage.download.side_effect = lambda path: objects[path]
     db = Mock()
     db.client.storage.get_bucket.return_value = {'public': failure == 'public'}
